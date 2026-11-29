@@ -354,7 +354,7 @@ struct DownloadListView: View {
     private var bottomActionBar: some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(activeCount > 0 ? "\\(activeCount) transfer(s) active" : "Ready for your next file")
+                Text(activeCount > 0 ? "\(activeCount) transfer(s) active" : "Ready for your next file")
                     .font(.system(size: 10, weight: .semibold))
                     .lineLimit(1)
                 Text(storageReady ? "Saved directly to Files" : "Checking download storage…")
