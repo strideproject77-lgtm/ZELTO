@@ -222,47 +222,30 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
             return
         }
 
+        // Keep the URLSession task alive in the background daemon. Cancelling a
+        // download task can yield no resumeData; its in-flight bytes then exist
+        // only in URLSession's temporary file and are lost on app relaunch.
+        // Suspending preserves the task identifier, response, offset and daemon
+        // state so enqueue()/reconcileAfterRelaunch() can resume this exact task.
         lock.withLock { pausingTaskIDs.insert(id) }
-        await withCheckedContinuation { continuation in
-            task.cancel { [weak self] resumeData in
-                guard let self else { continuation.resume(); return }
-                Task {
-                    let response = task.response as? HTTPURLResponse
-                    let requestedOffset = self.lock.withLock { self.downloadOffsets[id] ?? 0 }
-                    let effectiveOffset = response?.statusCode == 200 ? 0 : requestedOffset
-                    let received = max(0, task.countOfBytesReceived)
-                    let resumableBytes = (resumeData?.isEmpty == false)
-                        ? effectiveOffset + received
-                        : 0
-                    _ = try? await self.store.update(id: id) { value in
-                        guard value.status == .downloading else { return }
-                        if resumeData?.isEmpty == false {
-                            value.bytesWritten = max(value.bytesWritten, resumableBytes)
-                            if let etag = response?.value(forHTTPHeaderField: "ETag") { value.etag = etag }
-                            if let modified = response?.value(forHTTPHeaderField: "Last-Modified") { value.lastModified = modified }
-                            try value.pause(resumeData: resumeData)
-                        } else {
-                            // URLSession's temporary download file is not a durable
-                            // destination. If it cannot produce resume data, do not
-                            // persist transient network bytes as completed progress.
-                            value.bytesWritten = 0
-                            value.etag = nil
-                            value.lastModified = nil
-                            try value.pause()
-                        }
-                    }
-                    if let latest = await self.store.task(id: id) {
-                        await self.syncLiveActivity(for: latest, force: true)
-                    }
-                    self.lock.withLock {
-                        self.pausingTaskIDs.remove(id)
-                        self.downloadOffsets.removeValue(forKey: id)
-                        self.lastProgressPersistAt.removeValue(forKey: id)
-                    }
-                    continuation.resume()
-                }
-            }
+        task.suspend()
+
+        let response = task.response as? HTTPURLResponse
+        let requestedOffset = lock.withLock { downloadOffsets[id] ?? 0 }
+        let effectiveOffset = response?.statusCode == 200 ? 0 : requestedOffset
+        let observed = max(0, task.countOfBytesReceived)
+        let pausedBytes = effectiveOffset + observed
+        _ = try await store.update(id: id) { value in
+            guard value.status == .downloading else { return }
+            value.bytesWritten = max(value.bytesWritten, pausedBytes)
+            if let etag = response?.value(forHTTPHeaderField: "ETag") { value.etag = etag }
+            if let modified = response?.value(forHTTPHeaderField: "Last-Modified") { value.lastModified = modified }
+            try value.pause()
         }
+        if let latest = await store.task(id: id) {
+            await syncLiveActivity(for: latest, force: true)
+        }
+        lock.withLock { pausingTaskIDs.remove(id) }
         await startQueuedDownloads()
     }
 
