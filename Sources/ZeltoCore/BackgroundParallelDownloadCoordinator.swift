@@ -21,7 +21,7 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
         var partialBytesByIndex: [Int: Int64]? = nil
     }
 
-    private struct TaskMetadata: Codable {
+    private struct TaskMetadata: Codable, Sendable {
         let taskID: UUID
         let destinationPath: String
         let directoryPath: String
@@ -387,11 +387,11 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
         lock.withLock {
             inFlightBytes[metadata.taskID, default: [:]][metadata.index] = totalBytesWritten
         }
-        let durable = durableByteCount(metadata: metadata)
-        let live = lock.withLock {
-            (inFlightBytes[metadata.taskID] ?? [:]).values.reduce(Int64(0), +)
-        }
-        let aggregate = min(metadata.totalBytes, durable + live)
+        let directory = URL(fileURLWithPath: metadata.directoryPath, isDirectory: true)
+        guard let manifest = try? JSONDecoder().decode(
+            Manifest.self, from: Data(contentsOf: directory.appendingPathComponent("manifest.json"))
+        ) else { return }
+        let aggregate = aggregateByteCount(manifest: manifest, taskID: metadata.taskID)
         let now = Date()
         let shouldPersist = lock.withLock { () -> Bool in
             let previous = lastProgressPersistAt[metadata.taskID] ?? .distantPast
@@ -444,7 +444,7 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
                 inFlightBytes[metadata.taskID]?.removeValue(forKey: metadata.index)
                 responseResults[downloadTask.taskIdentifier] = (status: 206, valid: true)
             }
-            let bytes = durableByteCount(manifest: manifest)
+            let bytes = aggregateByteCount(manifest: manifest, taskID: metadata.taskID)
             let manifestTotalBytes = manifest.totalBytes
             let manifestETag = manifest.etag
             let manifestLastModified = manifest.lastModified
@@ -453,7 +453,7 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
             updates.enqueue {
                 _ = try? await store.update(id: metadata.taskID) { value in
                     guard value.status == .downloading else { return }
-                    value.bytesWritten = bytes
+                    value.bytesWritten = max(value.bytesWritten, bytes)
                     value.expectedBytes = manifestTotalBytes
                     value.etag = manifestETag
                     value.lastModified = manifestLastModified
@@ -745,6 +745,22 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
             }
             for task in siblings { task.cancel() }
         }
+    }
+
+    /// Combines completed segment files with the best known offset for each
+    /// unfinished range. Resume-data offsets remain visible after relaunch and
+    /// are not counted twice when live callbacks begin arriving again.
+    private func aggregateByteCount(manifest: Manifest, taskID: UUID) -> Int64 {
+        let live = lock.withLock { inFlightBytes[taskID] ?? [:] }
+        let partial = manifest.partialBytesByIndex ?? [:]
+        let durable = durableByteCount(manifest: manifest)
+        let unfinished = manifest.ranges
+            .filter { !manifest.completed.contains($0.index) }
+            .reduce(Int64(0)) { total, range in
+                let observed = max(partial[range.index] ?? 0, live[range.index] ?? 0)
+                return total + min(range.byteCount, max(0, observed))
+            }
+        return min(manifest.totalBytes, durable + unfinished)
     }
 
     private func durableByteCount(for task: DownloadTask) -> Int64 {
