@@ -223,8 +223,6 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
         let activeIDs = Set(activeTasks.compactMap {
             Self.parseTaskDescription($0.taskDescription)?.id
         })
-        let savedTasks = await store.allTasks()
-
         for id in activeIDs {
             guard let latest = await store.task(id: id) else { continue }
             if latest.status == .downloading,
