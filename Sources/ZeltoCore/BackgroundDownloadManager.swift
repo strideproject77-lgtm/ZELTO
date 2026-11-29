@@ -38,6 +38,7 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
     private var pausingTaskIDs: Set<UUID> = []
     private var deletingTaskIDs: Set<UUID> = []
     private var downloadOffsets: [UUID: Int64] = [:]
+    private var lastProgressPersistAt: [UUID: Date] = [:]
     private var lastLiveActivityUpdates: [UUID: Date] = [:]
     private var speedTelemetry: [UUID: DownloadSpeedTelemetry] = [:]
     private var startingTaskIDs: Set<UUID> = []
@@ -461,6 +462,16 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
             }
             speedTelemetry[id] = sample
         }
+        // Avoid an atomic JSON write for every tiny URLSession callback. The
+        // latest byte count is still persisted regularly, while completion and
+        // recovery paths always perform their own durable writes.
+        let shouldPersist = lock.withLock { () -> Bool in
+            let previous = lastProgressPersistAt[id] ?? .distantPast
+            guard now.timeIntervalSince(previous) >= 0.6 else { return false }
+            lastProgressPersistAt[id] = now
+            return true
+        }
+        guard shouldPersist else { return }
         updates.enqueue { [weak self, store] in
             _ = try? await store.update(id: id) { task in
                 guard task.status == .downloading else { return }
@@ -585,6 +596,7 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
         let fileMoved = fileMoveResults.removeValue(forKey: id) ?? false
         let responseResult = fileResponseResults.removeValue(forKey: id)
         downloadOffsets.removeValue(forKey: id)
+        lastProgressPersistAt.removeValue(forKey: id)
         lock.unlock()
 
         if wasDeleting || wasPausing { return }
