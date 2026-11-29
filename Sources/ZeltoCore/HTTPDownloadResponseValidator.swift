@@ -5,8 +5,27 @@ import Foundation
 public enum HTTPDownloadResponseValidator {
     /// A resumed 206 response must repeat the exact validator used in If-Range.
     /// Missing validators are unsafe because old and new representations could be mixed.
-    public static func matchesResumeValidator(expected: String, etag: String?, lastModified: String?) -> Bool {
-        etag == expected || lastModified == expected
+    /// Prefer a strong ETag; weak ETags are not valid If-Range entity tags.
+    /// Last-Modified is used only when no strong ETag is available.
+    public static func resumeValidator(etag: String?, lastModified: String?) -> String? {
+        if let etag, !etag.hasPrefix("W/") { return etag }
+        return lastModified
+    }
+
+    /// A response must repeat the same validator type that was sent in If-Range.
+    public static func matchesResumeValidator(
+        expectedETag: String?,
+        expectedLastModified: String?,
+        etag: String?,
+        lastModified: String?
+    ) -> Bool {
+        if let expectedETag {
+            return !expectedETag.hasPrefix("W/") && etag == expectedETag
+        }
+        if let expectedLastModified {
+            return lastModified == expectedLastModified
+        }
+        return false
     }
 
     public static func failureMessage(statusCode: Int, expectedBytes: Int64?,
