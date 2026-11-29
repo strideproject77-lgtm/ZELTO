@@ -31,6 +31,16 @@ public enum HTTPDownloadError: Error, Equatable {
     case incompleteTransfer(received: Int64, expected: Int64)
 }
 
+enum HTTPDownloadErrorNormalizer {
+    static func normalize(_ error: Error?) -> Error? {
+        guard let error else { return nil }
+        if let urlError = error as? URLError, urlError.code == .cancelled {
+            return CancellationError()
+        }
+        return error
+    }
+}
+
 /// Streams HTTP response bytes to disk. Partial files are resumed only with a
 /// validator, and a 200 response always truncates stale partial content.
 public final class HTTPDownloadClient: @unchecked Sendable {
@@ -221,7 +231,7 @@ private final class HTTPFileTransfer: NSObject, URLSessionDataDelegate, @uncheck
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         try? fileHandle?.close()
         fileHandle = nil
-        let resultError = terminalError ?? error
+        let resultError = terminalError ?? HTTPDownloadErrorNormalizer.normalize(error)
         if let resultError { finish(.failure(resultError)); return }
         guard let destination else { finish(.failure(HTTPDownloadError.destinationUnavailable)); return }
         if let expectedBytes, expectedBytes > 0, bytesWritten < expectedBytes {
