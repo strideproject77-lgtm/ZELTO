@@ -380,7 +380,7 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
                 lastBytes: currentBytes,
                 lastDate: now,
                 startedBytes: effectiveOffset,
-                startedAt: now.addingTimeInterval(warmupDuration),
+                startedAt: now,
                 smoothedSpeed: 0,
                 lastPositiveAt: now
             )
@@ -597,7 +597,7 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
                 lastBytes: bytesWritten,
                 lastDate: now,
                 startedBytes: bytesWritten,
-                startedAt: now,
+                startedAt: now.addingTimeInterval(warmupDuration),
                 smoothedSpeed: 0,
                 lastPositiveAt: now
             )
