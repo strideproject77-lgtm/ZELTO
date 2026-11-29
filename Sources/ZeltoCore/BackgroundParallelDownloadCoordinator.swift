@@ -55,7 +55,7 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
         configuration.sessionSendsLaunchEvents = true
         configuration.isDiscretionary = false
         configuration.waitsForConnectivity = true
-        configuration.httpMaximumConnectionsPerHost = 8
+        configuration.httpMaximumConnectionsPerHost = HTTPRangePlanner.maximumConnectionsPerHost
         self.session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
     }
 
