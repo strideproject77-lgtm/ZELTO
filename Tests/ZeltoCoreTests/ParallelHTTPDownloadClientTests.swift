@@ -3,6 +3,15 @@ import XCTest
 @testable import ZeltoCore
 
 final class ParallelHTTPDownloadClientTests: XCTestCase {
+    func testParallelRetryPolicyUsesBoundedExponentialBackoff() {
+        XCTAssertEqual(ParallelHTTPRetryPolicy.maximumAttempts, 4)
+        XCTAssertEqual(ParallelHTTPRetryPolicy.delaySeconds(afterAttempt: 0), 1)
+        XCTAssertEqual(ParallelHTTPRetryPolicy.delaySeconds(afterAttempt: 1), 2)
+        XCTAssertEqual(ParallelHTTPRetryPolicy.delaySeconds(afterAttempt: 2), 4)
+        XCTAssertEqual(ParallelHTTPRetryPolicy.delaySeconds(afterAttempt: 3), 4)
+        XCTAssertEqual(ParallelHTTPRetryPolicy.delaySeconds(afterAttempt: -1), 1)
+    }
+
     func testAdaptiveConnectionCountScalesWithFileSize() {
         XCTAssertEqual(HTTPRangePlanner.recommendedConnectionCount(totalBytes: 7 * 1024 * 1024), 1)
         XCTAssertEqual(HTTPRangePlanner.recommendedConnectionCount(totalBytes: 8 * 1024 * 1024), 4)
