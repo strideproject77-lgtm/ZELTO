@@ -281,6 +281,15 @@ private struct ParallelResourceIdentity {
     }
 }
 
+/// Bounded exponential retry schedule for interrupted parallel range requests.
+enum ParallelHTTPRetryPolicy {
+    static let maximumAttempts = 4
+
+    static func delaySeconds(afterAttempt attempt: Int) -> Int64 {
+        Int64(1) << min(max(0, attempt), maximumAttempts - 2)
+    }
+}
+
 private enum ParallelHTTPDownloadError: Error {
     case rangeUnsupported
     case missingValidator
@@ -316,7 +325,7 @@ private final class ParallelManifestState: @unchecked Sendable {
 
     func fetch(range: HTTPByteRange, sourceURL: URL) async throws -> Int {
         var lastError: Error = ParallelHTTPDownloadError.invalidSegmentResponse(range.index)
-        for attempt in 0..<3 {
+        for attempt in 0..<ParallelHTTPRetryPolicy.maximumAttempts {
             do {
                 var request = URLRequest(url: sourceURL)
                 request.httpMethod = "GET"
@@ -357,8 +366,8 @@ private final class ParallelManifestState: @unchecked Sendable {
                 throw CancellationError()
             } catch {
                 lastError = error
-                if attempt < 2 {
-                    try await Task.sleep(for: .milliseconds(300 * (attempt + 1)))
+                if attempt < ParallelHTTPRetryPolicy.maximumAttempts - 1 {
+                    try await Task.sleep(for: .seconds(ParallelHTTPRetryPolicy.delaySeconds(afterAttempt: attempt)))
                 }
             }
         }
