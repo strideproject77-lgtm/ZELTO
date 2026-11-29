@@ -12,6 +12,8 @@ struct DownloadListView: View {
     @State private var sourceURL = ""
     @State private var errorMessage: String?
     @State private var isAdding = false
+    @State private var storageReady = false
+    @State private var selectedFilter = "All"
     @State private var showDeleteConfirmation = false
     @State private var pendingDeleteID: UUID?
     @State private var speedSamples: [UUID: [SpeedSample]] = [:]
@@ -27,46 +29,54 @@ struct DownloadListView: View {
     private var activeCount: Int { tasks.filter { $0.status == .downloading }.count }
     private var completedCount: Int { tasks.filter { $0.status == .completed }.count }
     private var queuedCount: Int { tasks.filter { $0.status == .queued }.count }
+    private var visibleTasks: [DownloadTask] {
+        switch selectedFilter {
+        case "Active": return tasks.filter { $0.status == .downloading || $0.status == .queued }
+        case "Finished": return tasks.filter { $0.status == .completed || $0.status == .failed || $0.status == .paused }
+        default: return tasks
+        }
+    }
 
     var body: some View {
         NavigationStack {
             ZStack {
-                LinearGradient(
-                    colors: [Color(red: 0.035, green: 0.075, blue: 0.16),
-                             Color(red: 0.055, green: 0.12, blue: 0.22),
-                             Color(uiColor: .systemBackground)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-                .ignoresSafeArea()
+                Color(uiColor: .systemGroupedBackground).ignoresSafeArea()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 20) {
+                        header
+                        storageCard
+                        overview
+                        addDownloadPanel
 
-                if let startupError = appDelegate.startupError {
-                    EmptyStateView(title: "Storage unavailable",
-                                   systemImage: "externaldrive.badge.exclamationmark",
-                                   message: startupError)
-                } else {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 16) {
-                            header
-                            overview
-                            if tasks.isEmpty {
-                                EmptyStateView(title: "Ready when you are",
-                                               systemImage: "arrow.down.to.line.circle",
-                                               message: "Add a direct file link below. Zelto will manage the download and keep its progress saved.")
-                                    .padding(.top, 24)
-                            } else {
-                                VStack(alignment: .leading, spacing: 12) {
-                                    HStack {
-                                        Text("YOUR DOWNLOADS")
-                                            .font(.caption.weight(.bold))
-                                            .tracking(1.4)
-                                            .foregroundStyle(.secondary)
-                                        Spacer()
-                                        Text("\(tasks.count) ITEMS")
-                                            .font(.caption2.weight(.semibold).monospacedDigit())
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    ForEach(tasks) { task in
+                        if tasks.isEmpty {
+                            EmptyStateView(title: "Your downloads will appear here",
+                                           systemImage: "arrow.down.document",
+                                           message: "Paste a direct HTTP or HTTPS link to start your first download.")
+                                .padding(.top, 18)
+                        } else {
+                            VStack(alignment: .leading, spacing: 12) {
+                                HStack {
+                                    Text("Downloads")
+                                        .font(.title3.weight(.bold))
+                                    Spacer()
+                                    Text("\(tasks.count) total")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(.secondary)
+                                }
+                                Picker("Filter downloads", selection: $selectedFilter) {
+                                    Text("All").tag("All")
+                                    Text("Active").tag("Active")
+                                    Text("Finished").tag("Finished")
+                                }
+                                .pickerStyle(.segmented)
+
+                                if visibleTasks.isEmpty {
+                                    ContentUnavailableView("Nothing here yet",
+                                                           systemImage: "tray",
+                                                           description: Text("There are no downloads in this filter."))
+                                        .padding(.top, 18)
+                                } else {
+                                    ForEach(visibleTasks) { task in
                                         DownloadCard(
                                             task: task,
                                             speed: liveSpeeds[task.id] ?? 0,
@@ -84,20 +94,13 @@ struct DownloadListView: View {
                                 }
                             }
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.top, 8)
-                        .padding(.bottom, 18)
                     }
-                    .scrollIndicators(.hidden)
-                    .scrollDismissesKeyboard(.interactively)
-                    .safeAreaInset(edge: .bottom, spacing: 0) {
-                        addDownloadPanel
-                            .padding(.horizontal, 12)
-                            .padding(.top, 8)
-                            .padding(.bottom, 6)
-                            .background(.ultraThinMaterial)
-                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 18)
+                    .padding(.bottom, 28)
                 }
+                .scrollIndicators(.hidden)
+                .scrollDismissesKeyboard(.interactively)
             }
             .toolbar(.hidden, for: .navigationBar)
             .toolbar {
@@ -107,6 +110,13 @@ struct DownloadListView: View {
                 }
             }
             .task {
+                do {
+                    _ = try appDelegate.ensureDownloadsDirectory()
+                    storageReady = true
+                } catch {
+                    storageReady = false
+                    errorMessage = "Downloads folder could not be created: \(error.localizedDescription)"
+                }
                 await reloadTasks()
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(1))
@@ -116,6 +126,13 @@ struct DownloadListView: View {
             .onChange(of: scenePhase) { phase in
                 if phase == .active {
                     resetSpeedSamplingAfterForeground()
+                    do {
+                        _ = try appDelegate.ensureDownloadsDirectory()
+                        storageReady = true
+                    } catch {
+                        storageReady = false
+                        errorMessage = error.localizedDescription
+                    }
                     Task { await reloadTasks() }
                 }
             }
@@ -138,27 +155,16 @@ struct DownloadListView: View {
                 Text(errorMessage ?? "")
             }
         }
-        .preferredColorScheme(.dark)
     }
 
     private var header: some View {
         HStack(alignment: .center, spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 17, style: .continuous)
-                    .fill(LinearGradient(colors: [.cyan, .blue, .purple],
-                                         startPoint: .topLeading, endPoint: .bottomTrailing))
-                    .frame(width: 46, height: 46)
-                Image(systemName: "arrow.down.circle.fill")
-                    .font(.system(size: 25, weight: .semibold))
-                    .foregroundStyle(.white)
-            }
-            VStack(alignment: .leading, spacing: 3) {
-                Text("ZELTO")
-                    .font(.system(size: 23, weight: .black, design: .rounded))
-                    .tracking(2.2)
-                Text("DOWNLOAD MANAGER")
-                    .font(.caption2.weight(.semibold))
-                    .tracking(1.8)
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Zelto")
+                    .font(.system(size: 32, weight: .bold, design: .rounded))
+                    .foregroundStyle(.primary)
+                Text("A smarter place for every download")
+                    .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
             Spacer()
@@ -167,39 +173,62 @@ struct DownloadListView: View {
             } label: {
                 Image(systemName: "arrow.clockwise")
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 42, height: 42)
-                    .background(.white.opacity(0.10), in: Circle())
+                    .foregroundStyle(.primary)
+                    .frame(width: 44, height: 44)
+                    .background(.background, in: Circle())
+                    .overlay(Circle().stroke(.quaternary, lineWidth: 1))
             }
             .accessibilityLabel("Refresh downloads")
         }
+    }
+
+    private var storageCard: some View {
+        HStack(spacing: 12) {
+            Image(systemName: storageReady ? "folder.fill" : "folder.badge.questionmark")
+                .font(.system(size: 21, weight: .semibold))
+                .foregroundStyle(storageReady ? Color.green : Color.orange)
+                .frame(width: 44, height: 44)
+                .background((storageReady ? Color.green : Color.orange).opacity(0.12),
+                            in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Files app location")
+                    .font(.subheadline.weight(.semibold))
+                Text(storageReady ? "On My iPhone  ›  Zelto  ›  Downloads" : "Downloads folder unavailable")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+            Spacer()
+            Image(systemName: storageReady ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                .foregroundStyle(storageReady ? Color.green : Color.orange)
+        }
+        .padding(14)
+        .background(.background, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18).stroke(.quaternary, lineWidth: 1))
     }
 
     private var overview: some View {
         HStack(spacing: 10) {
             OverviewTile(title: "ACTIVE", value: "\(activeCount)", symbol: "arrow.down.circle.fill", tint: .cyan)
             OverviewTile(title: "QUEUED", value: "\(queuedCount)", symbol: "clock.fill", tint: .orange)
-            OverviewTile(title: "COMPLETED", value: "\(completedCount)", symbol: "checkmark.circle.fill", tint: .green)
+            OverviewTile(title: "DONE", value: "\(completedCount)", symbol: "checkmark.circle.fill", tint: .green)
         }
     }
 
     private var addDownloadPanel: some View {
         VStack(alignment: .leading, spacing: 13) {
-            HStack(spacing: 8) {
-                Image(systemName: "link")
-                    .foregroundStyle(.cyan)
-                Text("NEW DOWNLOAD")
-                    .font(.caption.weight(.bold))
-                    .tracking(1.3)
+            HStack {
+                Text("New download")
+                    .font(.headline)
                 Spacer()
-                Text("HTTP / HTTPS")
-                    .font(.caption2.weight(.semibold))
+                Label("HTTP / HTTPS", systemImage: "link")
+                    .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
             }
             HStack(spacing: 10) {
                 Image(systemName: "globe")
                     .foregroundStyle(.secondary)
-                TextField("Paste direct file URL", text: $sourceURL)
+                TextField("Paste a direct file URL", text: $sourceURL)
                     .focused($isURLFocused)
                     .textInputAutocapitalization(.never)
                     .keyboardType(.URL)
@@ -212,43 +241,29 @@ struct DownloadListView: View {
                     .font(.subheadline)
             }
             .padding(.horizontal, 14)
-            .frame(height: 50)
-            .background(.black.opacity(0.22), in: RoundedRectangle(cornerRadius: 14))
+            .frame(minHeight: 52)
+            .background(Color(uiColor: .secondarySystemGroupedBackground),
+                        in: RoundedRectangle(cornerRadius: 13, style: .continuous))
             Button {
                 Task { await addDownload() }
             } label: {
                 HStack(spacing: 9) {
-                    if isAdding {
-                        ProgressView().tint(.white)
-                    } else {
-                        Image(systemName: "bolt.fill")
-                    }
-                    Text(isAdding ? "ADDING DOWNLOAD…" : "START DOWNLOAD")
-                        .font(.subheadline.weight(.bold))
-                        .tracking(0.8)
+                    if isAdding { ProgressView().tint(.white) }
+                    else { Image(systemName: "arrow.down.to.line") }
+                    Text(isAdding ? "Adding…" : "Start download")
+                        .font(.subheadline.weight(.semibold))
                 }
                 .frame(maxWidth: .infinity)
-                .frame(height: 51)
-                .background(LinearGradient(colors: [.cyan, .blue],
-                                           startPoint: .leading, endPoint: .trailing),
-                            in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                .frame(height: 50)
                 .foregroundStyle(.white)
+                .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
             .disabled(isAdding || sourceURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             .opacity(isAdding || sourceURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.55 : 1)
-            HStack(spacing: 6) {
-                Image(systemName: "folder")
-                    .foregroundStyle(.cyan)
-                Text("Saved to On My iPhone › Zelto › Downloads")
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .foregroundStyle(.secondary)
-            }
-            .font(.caption2)
         }
-        .padding(13)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 22).stroke(.white.opacity(0.09), lineWidth: 1))
+        .padding(16)
+        .background(.background, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 20).stroke(.quaternary, lineWidth: 1))
     }
 
     @MainActor
