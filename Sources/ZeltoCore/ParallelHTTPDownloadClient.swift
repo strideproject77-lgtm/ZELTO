@@ -122,7 +122,7 @@ public final class ParallelHTTPDownloadClient: @unchecked Sendable {
         guard identity.totalBytes >= minimumFileSize,
               let validator = identity.validator,
               let ranges = HTTPRangePlanner.makePlan(totalBytes: identity.totalBytes,
-                                                     preferredConnections: preferredConnections) else {
+                                                     preferredConnections: min(preferredConnections, HTTPRangePlanner.recommendedConnectionCount(totalBytes: identity.totalBytes))) else {
             return nil
         }
 
