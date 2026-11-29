@@ -1,6 +1,11 @@
 name: Zelto iOS IPA Builder
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/ipa-builder.yml'
 permissions:
   contents: read
 concurrency:
