@@ -69,8 +69,10 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
         guard let identity = try? await probe(task.sourceURL),
               identity.totalBytes >= ParallelHTTPDownloadClient.defaultMinimumFileSize,
               let validator = identity.validator,
-              let ranges = HTTPRangePlanner.makePlan(totalBytes: identity.totalBytes,
-                                                     preferredConnections: 4) else {
+              let ranges = HTTPRangePlanner.makePlan(
+                totalBytes: identity.totalBytes,
+                preferredConnections: Self.preferredConnections(for: identity.totalBytes)
+              ) else {
             return nil
         }
         if let expected = task.expectedBytes, expected > 0, expected != identity.totalBytes {
@@ -136,7 +138,11 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
                                         directoryPath: directory.path, index: range.index,
                                         lowerBound: range.lowerBound, upperBound: range.upperBound,
                                         totalBytes: identity.totalBytes, validator: validator)
-            download.taskDescription = Self.encode(metadata)
+            guard let encodedMetadata = Self.encode(metadata) else {
+                download.cancel()
+                throw BackgroundParallelError.manifestUnavailable
+            }
+            download.taskDescription = encodedMetadata
             if firstIdentifier == nil { firstIdentifier = download.taskIdentifier }
             download.resume()
         }
@@ -177,8 +183,10 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
             try? FileManager.default.removeItem(at: directory)
             try? FileManager.default.removeItem(at: destination.appendingPathExtension("zelto-merging"))
         }
+        // Keep this UUID tombstoned: URLSession may deliver cancellation or
+        // temporary-file callbacks after cancel() returns. UUIDs are never reused,
+        // so a late callback must not recreate a deleted task's segment directory.
         lock.withLock {
-            deletingIDs.remove(id)
             inFlightBytes.removeValue(forKey: id)
         }
     }
@@ -191,6 +199,26 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
     public func reconcileAfterRelaunch() async {
         let active = await allTasks()
         let ids = Set(active.compactMap { Self.metadata(from: $0.taskDescription)?.taskID })
+        let savedTasks = await store.allTasks()
+
+        // A process may be relaunched after iOS has discarded or completed all
+        // segment tasks. Never leave such a record stuck in "downloading".
+        for saved in savedTasks where saved.status == .downloading && !ids.contains(saved.id) {
+            let destination = URL(fileURLWithPath: saved.destinationPath)
+            let destinationSize = fileSize(destination)
+            if let expected = saved.expectedBytes, expected > 0, destinationSize == expected {
+                await markCompleted(taskID: saved.id, destination: destination, total: expected)
+                continue
+            }
+            let durable = durableByteCount(for: saved)
+            _ = try? await store.update(id: saved.id) { value in
+                guard value.status == .downloading else { return }
+                value.bytesWritten = durable
+                try value.pause()
+            }
+            onProgress?(saved.id)
+        }
+
         for id in ids {
             _ = try? await store.update(id: id) { value in
                 if value.status == .paused { try value.start() }
@@ -260,11 +288,9 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
             try? FileManager.default.removeItem(at: part)
             try FileManager.default.moveItem(at: location, to: part)
             let manifestURL = directory.appendingPathComponent("manifest.json")
-            guard var manifest = try? JSONDecoder().decode(Manifest.self, from: Data(contentsOf: manifestURL)) else {
+            guard let manifest = try recordCompletedSegment(metadata.index, directory: directory) else {
                 throw BackgroundParallelError.manifestUnavailable
             }
-            manifest.completed.insert(metadata.index)
-            try persist(manifest, to: manifestURL)
             lock.withLock {
                 inFlightBytes[metadata.taskID]?.removeValue(forKey: metadata.index)
                 responseResults[downloadTask.taskIdentifier] = (status: 206, valid: true)
@@ -368,6 +394,29 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         try encoder.encode(manifest).write(to: url, options: .atomic)
+    }
+
+    /// Serializes concurrent delegate callbacks so two completed ranges cannot
+    /// overwrite each other's manifest updates.
+    private func recordCompletedSegment(_ index: Int, directory: URL) throws -> Manifest? {
+        try lock.withLock {
+            let url = directory.appendingPathComponent("manifest.json")
+            guard var manifest = try? JSONDecoder().decode(Manifest.self, from: Data(contentsOf: url)) else {
+                return nil
+            }
+            manifest.completed.insert(index)
+            try persist(manifest, to: url)
+            return manifest
+        }
+    }
+
+    private static func preferredConnections(for totalBytes: Int64) -> Int {
+        switch totalBytes {
+        case ..<(32 * 1024 * 1024): return 2
+        case ..<(128 * 1024 * 1024): return 4
+        case ..<(512 * 1024 * 1024): return 6
+        default: return 8
+        }
     }
 
     private func finishMerge(manifest: Manifest, directory: URL, destination: URL) throws {
