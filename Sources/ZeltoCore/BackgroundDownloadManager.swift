@@ -149,7 +149,8 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
             let destination = URL(fileURLWithPath: active.destinationPath)
             let attributes = try? FileManager.default.attributesOfItem(atPath: destination.path)
             var offset = (attributes?[.size] as? NSNumber)?.int64Value ?? 0
-            let validator = active.etag ?? active.lastModified
+            let strongETag = active.etag.flatMap { $0.hasPrefix("W/") ? nil : $0 }
+            let validator = strongETag ?? active.lastModified
             if offset > 0, validator == nil {
                 // Never append an unverified partial file.
                 try? FileManager.default.removeItem(at: destination)
@@ -167,7 +168,13 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
             downloadTask = session.downloadTask(with: request)
         }
         resetSpeedTelemetry(id: id, bytesWritten: telemetryOffset)
-        downloadTask.taskDescription = Self.makeTaskDescription(id: id, destinationPath: active.destinationPath)
+        let strongETag = active.etag.flatMap { $0.hasPrefix("W/") ? nil : $0 }
+        let validatorKind: String? = telemetryOffset > 0
+            ? (strongETag != nil ? "e" : (active.lastModified != nil ? "m" : nil))
+            : nil
+        downloadTask.taskDescription = Self.makeTaskDescription(
+            id: id, destinationPath: active.destinationPath, validatorKind: validatorKind
+        )
         downloadTask.resume()
         await syncLiveActivity(for: active, force: true)
         return downloadTask.taskIdentifier
@@ -454,11 +461,16 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
 
         if statusCode == 206,
            let requestedValidator = downloadTask.originalRequest?.value(forHTTPHeaderField: "If-Range") {
-            let responseValidators = [
-                response.value(forHTTPHeaderField: "ETag"),
-                response.value(forHTTPHeaderField: "Last-Modified")
-            ].compactMap { $0 }
-            guard responseValidators.contains(requestedValidator) else {
+            let matchesValidator: Bool
+            switch metadata.validatorKind {
+            case "e":
+                matchesValidator = response.value(forHTTPHeaderField: "ETag") == requestedValidator
+            case "m":
+                matchesValidator = response.value(forHTTPHeaderField: "Last-Modified") == requestedValidator
+            default:
+                matchesValidator = false
+            }
+            guard matchesValidator else {
                 fileMoveResults[metadata.id] = false
                 fileResponseResults[metadata.id] = (statusCode: 0, expectedBytes: responseExpectedBytes)
                 lock.unlock()
@@ -756,20 +768,25 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
         return Self.contentRangeTotal(range)
     }
 
-    private static func makeTaskDescription(id: UUID, destinationPath: String) -> String {
+    private static func makeTaskDescription(
+        id: UUID, destinationPath: String, validatorKind: String? = nil
+    ) -> String {
         let encodedPath = Data(destinationPath.utf8).base64EncodedString()
-        return "\(id.uuidString)|\(encodedPath)"
+        return "\(id.uuidString)|\(encodedPath)|\(validatorKind ?? "-")"
     }
 
-    private static func parseTaskDescription(_ value: String?) -> (id: UUID, destinationPath: String)? {
+    private static func parseTaskDescription(
+        _ value: String?
+    ) -> (id: UUID, destinationPath: String, validatorKind: String?)? {
         guard let value else { return nil }
-        let parts = value.split(separator: "|", maxSplits: 1)
-        guard parts.count == 2,
+        let parts = value.split(separator: "|", omittingEmptySubsequences: false)
+        guard parts.count >= 2,
               let id = UUID(uuidString: String(parts[0])),
               let pathData = Data(base64Encoded: String(parts[1])),
               let path = String(data: pathData, encoding: .utf8),
               !path.isEmpty else { return nil }
-        return (id, path)
+        let kind = parts.count >= 3 ? String(parts[2]) : "-"
+        return (id, path, kind == "-" ? nil : kind)
     }
 }
 
