@@ -1,8 +1,8 @@
 import Foundation
 
 /// Actor-isolated JSON persistence with atomic file replacement.
-/// On initialization, in-flight tasks are reconciled against their partial files
-/// and moved to paused so they can be safely resumed after process termination.
+/// Optionally recovers interrupted records from their durable destination files.
+/// iOS background URLSession owners can defer this until their daemon tasks are restored.
 public actor DownloadStore {
     private let fileURL: URL
     private var tasks: [UUID: DownloadTask]
@@ -28,32 +28,32 @@ public actor DownloadStore {
 
         var recovered = false
         if recoverInterruptedDownloads {
-        for (id, var task) in loaded where task.status == .downloading {
-            let partialURL = URL(fileURLWithPath: task.destinationPath)
-            let attributes = try? FileManager.default.attributesOfItem(atPath: partialURL.path)
-            let diskSize = (attributes?[.size] as? NSNumber)?.int64Value ?? 0
-
-            if diskSize < 0 || (task.expectedBytes.map { diskSize > $0 } ?? false) {
-                try? FileManager.default.removeItem(at: partialURL)
-                task.bytesWritten = 0
-                task.etag = nil
-                task.lastModified = nil
-                task.expectedBytes = nil
-            } else {
-                // The file is authoritative: a crash may occur after bytes hit disk
-                // but before the latest progress metadata is atomically persisted.
-                task.bytesWritten = diskSize
-                if diskSize == 0 {
+            for (id, var task) in loaded where task.status == .downloading {
+                let partialURL = URL(fileURLWithPath: task.destinationPath)
+                let attributes = try? FileManager.default.attributesOfItem(atPath: partialURL.path)
+                let diskSize = (attributes?[.size] as? NSNumber)?.int64Value ?? 0
+    
+                if diskSize < 0 || (task.expectedBytes.map { diskSize > $0 } ?? false) {
+                    try? FileManager.default.removeItem(at: partialURL)
+                    task.bytesWritten = 0
                     task.etag = nil
                     task.lastModified = nil
+                    task.expectedBytes = nil
+                } else {
+                    // The file is authoritative: a crash may occur after bytes hit disk
+                    // but before the latest progress metadata is atomically persisted.
+                    task.bytesWritten = diskSize
+                    if diskSize == 0 {
+                        task.etag = nil
+                        task.lastModified = nil
+                    }
                 }
+                task.status = .paused
+                task.resumeData = nil
+                task.updatedAt = Date()
+                loaded[id] = task
+                recovered = true
             }
-            task.status = .paused
-            task.resumeData = nil
-            task.updatedAt = Date()
-            loaded[id] = task
-            recovered = true
-        }
         }
         self.tasks = loaded
 
