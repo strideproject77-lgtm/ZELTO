@@ -338,7 +338,7 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
                         value.resumeData = nil
                     }
                 }
-                try value.pause()
+                try value.pause(resumeData: hasResumeData ? saved.resumeData : nil)
             }
         }
 
