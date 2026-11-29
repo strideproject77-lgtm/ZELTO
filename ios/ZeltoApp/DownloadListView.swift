@@ -79,6 +79,9 @@ struct DownloadListView: View {
                 .scrollIndicators(.hidden)
                 .scrollDismissesKeyboard(.interactively)
             }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                bottomActionBar
+            }
             .toolbar(.hidden, for: .navigationBar)
             .toolbar {
                 ToolbarItemGroup(placement: .keyboard) {
@@ -348,6 +351,33 @@ struct DownloadListView: View {
         .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 
+    private var bottomActionBar: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(activeCount > 0 ? "\\(activeCount) transfer(s) active" : "Ready for your next file")
+                    .font(.system(size: 10, weight: .semibold))
+                    .lineLimit(1)
+                Text(storageReady ? "Saved directly to Files" : "Checking download storage…")
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            Button { showAddSheet = true } label: {
+                Label("New download", systemImage: "plus")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 15)
+                    .frame(height: 41)
+                    .background(LinearGradient(colors: [Color.cyan, Color.blue], startPoint: .leading, endPoint: .trailing), in: Capsule())
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 9)
+        .padding(.bottom, 7)
+        .background(.ultraThinMaterial)
+        .overlay(alignment: .top) { Rectangle().fill(Color.primary.opacity(0.06)).frame(height: 0.5) }
+    }
     private var storageFooter: some View {
         HStack(spacing: 9) {
             Image(systemName: storageReady ? "folder.badge.checkmark" : "folder.badge.questionmark")
@@ -412,7 +442,7 @@ struct DownloadListView: View {
             .padding(20)
             .background(Color(uiColor: .systemGroupedBackground))
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItem(placement: .navigationBarLeading) {
                     Button("Cancel") { showAddSheet = false; isURLFocused = false }
                 }
                 ToolbarItemGroup(placement: .keyboard) {
