@@ -21,6 +21,26 @@ final class DownloadTaskTests: XCTestCase {
         XCTAssertNil(task.resumeData)
     }
 
+    func testPausedDownloadCanWaitInQueueWithoutLosingResumeData() throws {
+        var task = try DownloadTask(
+            sourceURL: URL(string: "https://example.com/file.bin")!,
+            destinationPath: "/tmp/file.bin"
+        )
+        try task.start()
+        try task.recordProgress(bytesWritten: 512, expectedBytes: 4096, etag: "\"stable\"")
+        let resumeData = Data([1, 2, 3, 4])
+        try task.pause(resumeData: resumeData)
+        try task.queue()
+
+        XCTAssertEqual(task.status, .queued)
+        XCTAssertEqual(task.bytesWritten, 512)
+        XCTAssertEqual(task.resumeData, resumeData)
+        try task.start()
+        XCTAssertEqual(task.status, .downloading)
+        XCTAssertEqual(task.bytesWritten, 512)
+        XCTAssertEqual(task.resumeData, resumeData)
+    }
+
     func testProgressCannotMoveBackwards() throws {
         var task = try DownloadTask(sourceURL: URL(string: "https://example.com/a")!, destinationPath: "/tmp/a")
         try task.start()
