@@ -16,6 +16,7 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
         let lastModified: String?
         let ranges: [HTTPByteRange]
         var completed: Set<Int>
+        var retryAttempts: [Int: Int]? = nil
     }
 
     private struct TaskMetadata: Codable {
@@ -459,6 +460,10 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
         }
         if state.stopping { return }
         let result = state.result
+        if let error, Self.isRetryableTransportError(error) {
+            Task { await self.retryInterruptedSegment(metadata, excluding: task.taskIdentifier) }
+            return
+        }
         if error != nil || result?.valid != true {
             cancelSiblings(for: metadata.taskID, excluding: task.taskIdentifier)
             Task {
@@ -471,6 +476,78 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
                 onProgress?(metadata.taskID)
             }
         }
+    }
+
+    private static func isRetryableTransportError(_ error: Error) -> Bool {
+        let value = error as NSError
+        guard value.domain == NSURLErrorDomain else { return false }
+        let retryable: Set<Int> = [
+            URLError.timedOut.rawValue,
+            URLError.cannotFindHost.rawValue,
+            URLError.cannotConnectToHost.rawValue,
+            URLError.networkConnectionLost.rawValue,
+            URLError.dnsLookupFailed.rawValue,
+            URLError.notConnectedToInternet.rawValue,
+            URLError.internationalRoamingOff.rawValue,
+            URLError.dataNotAllowed.rawValue,
+            URLError.backgroundSessionWasDisconnected.rawValue
+        ]
+        return retryable.contains(value.code)
+    }
+
+    /// Recreates only the interrupted byte range. Completed segment files stay
+    /// in the durable manifest, so a brief network failure does not restart the file.
+    private func retryInterruptedSegment(_ metadata: TaskMetadata, excluding taskIdentifier: Int) async {
+        guard let saved = await store.task(id: metadata.taskID), saved.status == .downloading else { return }
+        let existing = await allTasks()
+        let duplicate = existing.contains { active in
+            guard active.taskIdentifier != taskIdentifier,
+                  let other = Self.metadata(from: active.taskDescription) else { return false }
+            return other.taskID == metadata.taskID && other.index == metadata.index &&
+                active.state != .canceling && active.state != .completed
+        }
+        guard !duplicate else { return }
+
+        let directory = URL(fileURLWithPath: metadata.directoryPath, isDirectory: true)
+        let manifestURL = directory.appendingPathComponent("manifest.json")
+        let nextAttempt: Int? = lock.withLock {
+            guard var manifest = try? JSONDecoder().decode(Manifest.self, from: Data(contentsOf: manifestURL)),
+                  !manifest.completed.contains(metadata.index) else { return nil }
+            let current = manifest.retryAttempts?[metadata.index] ?? 0
+            guard current < ParallelHTTPRetryPolicy.maximumAttempts else { return nil }
+            var attempts = manifest.retryAttempts ?? [:]
+            attempts[metadata.index] = current + 1
+            manifest.retryAttempts = attempts
+            do {
+                try persist(manifest, to: manifestURL)
+                return current + 1
+            } catch {
+                return nil
+            }
+        }
+
+        guard let nextAttempt else {
+            cancelSiblings(for: metadata.taskID, excluding: taskIdentifier)
+            let durable = durableByteCount(for: metadata.taskID)
+            _ = try? await store.update(id: metadata.taskID) { value in
+                guard value.status == .downloading else { return }
+                value.bytesWritten = durable
+                try value.pause()
+            }
+            onProgress?(metadata.taskID)
+            return
+        }
+
+        var request = URLRequest(url: saved.sourceURL)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 120
+        request.setValue("bytes=\(metadata.lowerBound)-\(metadata.upperBound)", forHTTPHeaderField: "Range")
+        request.setValue(metadata.validator, forHTTPHeaderField: "If-Range")
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        guard let description = Self.encode(metadata) else { return }
+        let retry = session.downloadTask(with: request)
+        retry.taskDescription = description
+        retry.resume()
     }
 
     public func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
@@ -559,6 +636,7 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
                 return nil
             }
             manifest.completed.insert(index)
+            manifest.retryAttempts?.removeValue(forKey: index)
             try persist(manifest, to: url)
             return manifest
         }
