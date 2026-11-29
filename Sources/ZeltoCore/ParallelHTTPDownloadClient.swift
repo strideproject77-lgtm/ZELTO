@@ -26,9 +26,8 @@ public enum HTTPRangePlanner {
     public static func recommendedConnectionCount(totalBytes: Int64) -> Int {
         switch totalBytes {
         case ..<(8 * 1024 * 1024): return 1
-        case ..<(32 * 1024 * 1024): return 2
-        case ..<(128 * 1024 * 1024): return 4
-        case ..<(512 * 1024 * 1024): return 6
+        case ..<(32 * 1024 * 1024): return 4
+        case ..<(128 * 1024 * 1024): return 6
         default: return 8
         }
     }
@@ -97,7 +96,7 @@ public final class ParallelHTTPDownloadClient: @unchecked Sendable {
     private let minimumFileSize: Int64
     private let fileManager = FileManager.default
 
-    public init(session: URLSession = .shared, preferredConnections: Int = 4,
+    public init(session: URLSession = .shared, preferredConnections: Int = 8,
                 minimumFileSize: Int64 = ParallelHTTPDownloadClient.defaultMinimumFileSize) {
         self.session = session
         self.preferredConnections = min(8, max(2, preferredConnections))
