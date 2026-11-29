@@ -1,24 +1,6 @@
 name: Zelto iOS IPA Builder
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - "Package.swift"
-      - "Sources/**"
-      - "scripts/**"
-      - ".github/workflows/ipa-builder.yml"
-      - "ios/**/*.xcodeproj/**"
-      - "ios/**/*.xcworkspace/**"
-      - "ios/project.yml"
-      - "ios/**/*.swift"
-      - "ios/**/*.m"
-      - "ios/**/*.mm"
-      - "ios/**/*.h"
-      - "ios/**/*.plist"
-      - "ios/**/*.entitlements"
-      - "Podfile"
-      - "Gemfile"
 permissions:
   contents: read
 concurrency:
