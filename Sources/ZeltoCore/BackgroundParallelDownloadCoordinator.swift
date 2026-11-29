@@ -219,51 +219,27 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
             return (active, metadata)
         }
 
-        // Produce URLSession resume payloads for every unfinished range. Suspended
-        // background tasks can be discarded when iOS terminates the app process;
-        // resume payloads are stored in the manifest and survive that lifecycle.
-        var captured: [(TaskMetadata, Data?, Int64)] = []
+        // Do not cancel range tasks to obtain resumeData. Background
+        // URLSession may return nil resumeData, which would discard the only
+        // copy of an unfinished segment. Suspend each task instead; its daemon
+        // task description and byte-range request survive ordinary app relaunch.
+        var progressByIndex: [Int: Int64] = [:]
         for (task, metadata) in tasks {
-            let observed = max(
-                max(Int64(max(0, task.progress.completedUnitCount)),
-                    lock.withLock { inFlightBytes[id]?[metadata.index] ?? 0 }),
-                max(0, task.countOfBytesReceived)
-            )
-            let resumeData: Data? = await withCheckedContinuation { continuation in
-                task.cancel(byProducingResumeData: { data in
-                    continuation.resume(returning: data)
-                })
-            }
-            captured.append((metadata, resumeData, observed))
+            let length = metadata.upperBound - metadata.lowerBound + 1
+            let observed = min(length, max(
+                Int64(max(0, task.progress.completedUnitCount)),
+                max(max(0, task.countOfBytesReceived),
+                    lock.withLock { inFlightBytes[id]?[metadata.index] ?? 0 })
+            ))
+            progressByIndex[metadata.index] = observed
+            task.suspend()
         }
 
         if let saved = await store.task(id: id) {
-            let directory = segmentDirectory(for: saved)
-            let manifestURL = directory.appendingPathComponent("manifest.json")
-            var activeBytes: Int64 = 0
-            lock.withLock {
-                if var manifest = try? JSONDecoder().decode(Manifest.self, from: Data(contentsOf: manifestURL)) {
-                    var resumeData = manifest.resumeDataByIndex ?? [:]
-                    var partialBytes = manifest.partialBytesByIndex ?? [:]
-                    for (metadata, data, observed) in captured where !manifest.completed.contains(metadata.index) {
-                        if let data, !data.isEmpty {
-                            resumeData[metadata.index] = data
-                            let length = metadata.upperBound - metadata.lowerBound + 1
-                            partialBytes[metadata.index] = min(length, observed)
-                        } else {
-                            resumeData.removeValue(forKey: metadata.index)
-                            partialBytes.removeValue(forKey: metadata.index)
-                        }
-                    }
-                    manifest.resumeDataByIndex = resumeData
-                    manifest.partialBytesByIndex = partialBytes
-                    try? persist(manifest, to: manifestURL)
-                    activeBytes = partialBytes.values.reduce(Int64(0), +)
-                }
-                inFlightBytes.removeValue(forKey: id)
-            }
             let durable = durableByteCount(for: saved)
+            let activeBytes = progressByIndex.values.reduce(Int64(0), +)
             let pausedBytes = min(saved.expectedBytes ?? Int64.max, durable + activeBytes)
+            lock.withLock { inFlightBytes[id] = progressByIndex }
             _ = try? await store.update(id: id) { value in
                 if value.status == .downloading {
                     value.bytesWritten = max(value.bytesWritten, pausedBytes)
