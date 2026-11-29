@@ -81,6 +81,15 @@ public extension DownloadTask {
         updatedAt = Date()
     }
 
+    /// Keeps a paused task in the waiting queue without discarding its resume data.
+    mutating func queue() throws {
+        guard status == .paused || status == .queued else {
+            throw DownloadTaskError.invalidTransition(from: status, operation: "queue")
+        }
+        status = .queued
+        updatedAt = Date()
+    }
+
     mutating func pause(resumeData: Data? = nil) throws {
         guard status == .downloading else {
             throw DownloadTaskError.invalidTransition(from: status, operation: "pause")
