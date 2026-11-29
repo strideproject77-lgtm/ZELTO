@@ -53,6 +53,7 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
         self.parallelDownloads = BackgroundParallelDownloadCoordinator(store: store) { [weak self] id in
             Task {
                 guard let self, let latest = await store.task(id: id) else { return }
+                self.recordParallelSpeedSample(id: id, bytesWritten: latest.bytesWritten)
                 await self.syncLiveActivity(for: latest)
             }
         }
@@ -465,6 +466,39 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
             if let completion {
                 DispatchQueue.main.async(execute: DispatchWorkItem(block: completion))
             }
+        }
+    }
+
+    /// Parallel transfers report aggregate bytes through the coordinator's
+    /// durable store updates. Feed those samples into the same smoothed
+    /// telemetry used by single-stream downloads and Live Activity.
+    private func recordParallelSpeedSample(id: UUID, bytesWritten: Int64) {
+        let now = Date()
+        lock.withLock {
+            var sample = speedTelemetry[id] ?? DownloadSpeedTelemetry(
+                lastBytes: bytesWritten,
+                lastDate: now,
+                startedBytes: bytesWritten,
+                startedAt: now,
+                smoothedSpeed: 0,
+                lastPositiveAt: now
+            )
+            let elapsed = now.timeIntervalSince(sample.lastDate)
+            if elapsed >= 0.25 {
+                let delta = max(0, bytesWritten - sample.lastBytes)
+                let measured = Double(delta) / elapsed
+                if measured > 0 {
+                    sample.smoothedSpeed = sample.smoothedSpeed == 0
+                        ? measured
+                        : sample.smoothedSpeed * 0.65 + measured * 0.35
+                    sample.lastPositiveAt = now
+                } else if now.timeIntervalSince(sample.lastPositiveAt) >= 1.25 {
+                    sample.smoothedSpeed = 0
+                }
+                sample.lastBytes = bytesWritten
+                sample.lastDate = now
+            }
+            speedTelemetry[id] = sample
         }
     }
 
