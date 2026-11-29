@@ -47,6 +47,9 @@ public final class HTTPDownloadClient: @unchecked Sendable {
     private let configuration: URLSessionConfiguration
 
     public init(configuration: URLSessionConfiguration = .default) {
+        // Foreground transfers should wait for Wi-Fi/cellular connectivity to
+        // return instead of failing immediately during a temporary outage.
+        configuration.waitsForConnectivity = true
         self.configuration = configuration
     }
 
