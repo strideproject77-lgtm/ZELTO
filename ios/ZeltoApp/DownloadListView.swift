@@ -71,9 +71,9 @@ struct DownloadListView: View {
                                 .pickerStyle(.segmented)
 
                                 if visibleTasks.isEmpty {
-                                    ContentUnavailableView("Nothing here yet",
-                                                           systemImage: "tray",
-                                                           description: Text("There are no downloads in this filter."))
+                                    EmptyStateView(title: "Nothing here yet",
+                                                   systemImage: "tray",
+                                                   message: "There are no downloads in this filter.")
                                         .padding(.top, 18)
                                 } else {
                                     ForEach(visibleTasks) { task in
@@ -496,7 +496,7 @@ private struct DownloadCard: View {
             VStack(spacing: 7) {
                 GeometryReader { proxy in
                     ZStack(alignment: .leading) {
-                        Capsule().fill(.white.opacity(0.09))
+                        Capsule().fill(Color.primary.opacity(0.08))
                         Capsule()
                             .fill(LinearGradient(colors: [statusColor, statusColor.opacity(0.55)],
                                                  startPoint: .leading, endPoint: .trailing))
@@ -543,7 +543,7 @@ private struct DownloadCard: View {
                     }
                 }
                 .padding(12)
-                .background(.black.opacity(0.17), in: RoundedRectangle(cornerRadius: 12))
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
             }
 
             if let failure = task.failureMessage {
@@ -589,7 +589,7 @@ private struct DownloadCard: View {
         }
         .padding(15)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 20).stroke(.white.opacity(0.08), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 20).stroke(.quaternary, lineWidth: 1))
     }
 
     private static func speedString(_ bytesPerSecond: Double) -> String {
@@ -659,7 +659,7 @@ private struct OverviewTile: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(13)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+        .background(.background, in: RoundedRectangle(cornerRadius: 17, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 17).stroke(.white.opacity(0.07), lineWidth: 1))
     }
 }
