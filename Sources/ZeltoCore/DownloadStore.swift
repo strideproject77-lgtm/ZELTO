@@ -7,7 +7,7 @@ public actor DownloadStore {
     private let fileURL: URL
     private var tasks: [UUID: DownloadTask]
 
-    public init(fileURL: URL) throws {
+    public init(fileURL: URL, recoverInterruptedDownloads: Bool = true) throws {
         self.fileURL = fileURL
         var loaded: [UUID: DownloadTask]
         if FileManager.default.fileExists(atPath: fileURL.path) {
@@ -27,6 +27,7 @@ public actor DownloadStore {
         }
 
         var recovered = false
+        if recoverInterruptedDownloads {
         for (id, var task) in loaded where task.status == .downloading {
             let partialURL = URL(fileURLWithPath: task.destinationPath)
             let attributes = try? FileManager.default.attributesOfItem(atPath: partialURL.path)
@@ -52,6 +53,7 @@ public actor DownloadStore {
             task.updatedAt = Date()
             loaded[id] = task
             recovered = true
+        }
         }
         self.tasks = loaded
 
