@@ -11,6 +11,26 @@ final class ParallelHTTPDownloadClientTests: XCTestCase {
         XCTAssertEqual(HTTPRangePlanner.recommendedConnectionCount(totalBytes: 512 * 1024 * 1024), 8)
     }
 
+    func testPlannerAppliesAdaptiveCountWithinSegmentSizeLimits() throws {
+        let eightMiB = try XCTUnwrap(HTTPRangePlanner.makePlan(
+            totalBytes: 8 * 1024 * 1024,
+            preferredConnections: HTTPRangePlanner.recommendedConnectionCount(totalBytes: 8 * 1024 * 1024)
+        ))
+        XCTAssertEqual(eightMiB.count, 2, "Minimum segment size must prevent tiny parallel ranges")
+
+        let thirtyTwoMiB = try XCTUnwrap(HTTPRangePlanner.makePlan(
+            totalBytes: 32 * 1024 * 1024,
+            preferredConnections: HTTPRangePlanner.recommendedConnectionCount(totalBytes: 32 * 1024 * 1024)
+        ))
+        XCTAssertEqual(thirtyTwoMiB.count, 6)
+
+        let oneTwentyEightMiB = try XCTUnwrap(HTTPRangePlanner.makePlan(
+            totalBytes: 128 * 1024 * 1024,
+            preferredConnections: HTTPRangePlanner.recommendedConnectionCount(totalBytes: 128 * 1024 * 1024)
+        ))
+        XCTAssertEqual(oneTwentyEightMiB.count, 8)
+    }
+
     func testRangePlannerCreatesContiguousBalancedRanges() throws {
         let total: Int64 = 20 * 1024 * 1024 + 7
         let ranges = try XCTUnwrap(HTTPRangePlanner.makePlan(
