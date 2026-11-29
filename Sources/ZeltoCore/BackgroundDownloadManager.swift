@@ -159,7 +159,7 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
             request.httpMethod = "GET"
             request.timeoutInterval = 60
             if offset > 0, let validator {
-                request.setValue("bytes=\\(offset)-", forHTTPHeaderField: "Range")
+                request.setValue("bytes=\(offset)-", forHTTPHeaderField: "Range")
                 request.setValue(validator, forHTTPHeaderField: "If-Range")
             }
             lock.withLock { downloadOffsets[id] = offset }
