@@ -106,6 +106,7 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
             }
             if existing.state == .suspended { existing.resume() }
             if let latest = await store.task(id: id) {
+                resetSpeedTelemetry(id: id, bytesWritten: latest.bytesWritten)
                 await syncLiveActivity(for: latest, force: true)
             }
             return existing.taskIdentifier
@@ -130,12 +131,14 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
 
         if let parallelTaskIdentifier = try await parallelDownloads.enqueue(task: active) {
             if let latest = await store.task(id: id) {
+                resetSpeedTelemetry(id: id, bytesWritten: latest.bytesWritten)
                 await syncLiveActivity(for: latest, force: true)
             }
             return parallelTaskIdentifier
         }
 
         let downloadTask: URLSessionDownloadTask
+        var telemetryOffset = active.bytesWritten
         if let resumeData = active.resumeData, !resumeData.isEmpty {
             downloadTask = session.downloadTask(withResumeData: resumeData)
             lock.withLock { downloadOffsets[id] = active.bytesWritten }
@@ -157,8 +160,10 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
                 request.setValue(validator, forHTTPHeaderField: "If-Range")
             }
             lock.withLock { downloadOffsets[id] = offset }
+            telemetryOffset = offset
             downloadTask = session.downloadTask(with: request)
         }
+        resetSpeedTelemetry(id: id, bytesWritten: telemetryOffset)
         downloadTask.taskDescription = Self.makeTaskDescription(id: id, destinationPath: active.destinationPath)
         downloadTask.resume()
         await syncLiveActivity(for: active, force: true)
@@ -580,6 +585,22 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
         }
     }
 
+    /// Starts a fresh measurement window at a known durable byte offset.
+    /// Restored bytes are progress, not network throughput from this session.
+    private func resetSpeedTelemetry(id: UUID, bytesWritten: Int64) {
+        let now = Date()
+        lock.withLock {
+            speedTelemetry[id] = DownloadSpeedTelemetry(
+                lastBytes: bytesWritten,
+                lastDate: now,
+                startedBytes: bytesWritten,
+                startedAt: now,
+                smoothedSpeed: 0,
+                lastPositiveAt: now
+            )
+        }
+    }
+
     /// Parallel transfers report aggregate bytes through the coordinator's
     /// durable store updates. Feed those samples into the same smoothed
     /// telemetry used by single-stream downloads and Live Activity.
@@ -595,7 +616,13 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
                 lastPositiveAt: now
             )
             let elapsed = now.timeIntervalSince(sample.lastDate)
-            if elapsed >= 0.25 {
+            if now.timeIntervalSince(sample.startedAt) < 2.0 {
+                // Warm up after resume/reconciliation so recovered manifest bytes
+                // cannot be mistaken for a burst of newly transferred data.
+                sample.lastBytes = bytesWritten
+                sample.lastDate = now
+                sample.smoothedSpeed = 0
+            } else if elapsed >= 0.25 {
                 let delta = max(0, bytesWritten - sample.lastBytes)
                 let measured = Double(delta) / elapsed
                 if measured > 0 {
