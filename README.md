@@ -89,7 +89,7 @@ Implementation acceptance criteria:
 - Test one, two, and several simultaneous downloads against a controlled local HTTP server, including constrained bandwidth and unequal file sizes.
 - Report achieved per-file speed and aggregate speed separately; do not label a target as achieved unless measured.
 
-Current status: target documented; scheduler implementation and controlled-network tests pending.
+Current status: target documented; pure fair-allocation policy and unit tests implemented; transport-level enforcement, adaptive capacity estimation, and controlled-network integration tests pending.
 
 ## Current implementation status
 
