@@ -75,6 +75,22 @@ Call `backgroundDownloads.enqueue(id:)` for a queued or paused task. Large eligi
 
 Background URLSession transfers can continue while the app is suspended and iOS can relaunch the app to deliver events. This is not an unconditional guarantee: force-quitting the app, device shutdown, connectivity, server behavior, and system policy can affect transfers. A device-level test is still required.
 
+## Restart-safe paused download recovery
+
+A paused download must survive a full app/process restart and, where iOS preserves the app container, a device reboot. The durable source of truth is the partial file in the app's Downloads directory plus its exact byte length and HTTP validator (strong ETag or Last-Modified). On recovery, the file size must override stale progress metadata, and the next request must use `Range: bytes=<durable-size>-` with `If-Range`. If the validator no longer matches, the old partial bytes must be discarded rather than appended to a different file version.
+
+Important implementation boundary: the iOS app currently routes user downloads through background `URLSessionDownloadTask` in `BackgroundDownloadManager`. Those tasks write in-flight bytes to URLSession-managed temporary storage until the task completes or produces valid resume data; the app cannot treat the temporary in-flight count as a durable partial file. Suspending a task preserves daemon ownership across ordinary app relaunch, but does not prove recovery if the daemon task is lost during a full device restart or force-quit. `HTTPDownloadClient` already streams response bytes into the durable destination and can issue validator-protected range requests, but it is not currently the app's primary transfer path.
+
+Required remaining integration:
+- Make the user-visible download path write partial bytes to an app-owned durable file, including the single-stream and each parallel range segment.
+- Persist/flush file data and validator metadata before reporting a pause as durable.
+- On launch, reconcile actual partial-file sizes and manifests, not URLSession's transient in-flight counters.
+- Resume with exact Range/If-Range requests and validate 206 Content-Range + ETag/Last-Modified before appending.
+- Preserve background operation through an explicit handoff to background URLSession using the last durable offset; never count daemon-only temporary bytes as durable progress.
+- Exercise pause, force-quit, relaunch, and full device reboot scenarios on a physical iPhone. Do not claim full restart safety from unit tests alone.
+
+Current status: durable partial-file recovery is supported by DownloadStore and HTTPDownloadClient primitives, and a store-level process-loss recovery test has been added. End-to-end integration into the app's background transfer path and physical-device restart verification are still pending.
+
 ## Multi-download bandwidth fairness target
 
 The multi-download experience should preserve the single-download speed per file whenever the connection and origin server have enough spare capacity. Example target: if one download sustains 400 KB/s and the available aggregate bandwidth can sustain 800 KB/s, two simultaneous downloads should each aim for approximately 400 KB/s; with three files, the same per-file target requires approximately 1,200 KB/s total.
