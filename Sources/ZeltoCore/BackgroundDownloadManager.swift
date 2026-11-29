@@ -263,16 +263,34 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
     /// Reconciles persisted in-flight tasks with tasks still owned by the
     /// background transfer daemon after an app relaunch.
     public func reconcileAfterRelaunch() async {
+        // Restore the range-based session first. Its manifest is the durable
+        // source of truth for completed segments and in-flight range tasks.
         await parallelDownloads.reconcileAfterRelaunch()
+
         let activeTasks = await allDownloadTasks()
         let activeIDs = Set(activeTasks.compactMap {
             Self.parseTaskDescription($0.taskDescription)?.id
         })
+
         for id in activeIDs {
             guard let latest = await store.task(id: id),
                   let active = activeTasks.first(where: {
                       Self.parseTaskDescription($0.taskDescription)?.id == id
                   }) else { continue }
+
+            // A restored HTTP Range task already owns its partial response in
+            // the background daemon. Rebuild its offset before progress callbacks.
+            let requestedOffset: Int64 = {
+                guard let raw = active.originalRequest?.value(forHTTPHeaderField: "Range"),
+                      raw.lowercased().hasPrefix("bytes="),
+                      let first = raw.dropFirst(6).split(separator: "-", maxSplits: 1).first,
+                      let value = Int64(first) else { return 0 }
+                return max(0, value)
+            }()
+            lock.withLock { downloadOffsets[id] = requestedOffset }
+
+            // Do not turn a connectivity-suspended transfer into a user pause.
+            // Only an explicitly persisted .paused state remains paused.
             let shouldResume = latest.status != .paused || active.state == .running
             if shouldResume {
                 if latest.status == .paused {
@@ -288,6 +306,41 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
                 await syncLiveActivity(for: current, force: true)
             }
         }
+
+        // A single-stream task no longer owned by URLSession cannot continue in
+        // the daemon. Recover it as paused, preserving only bytes that are
+        // actually on disk (or a valid opaque URLSession resume payload).
+        let parallelIDs = await parallelDownloads.runningTaskIDs()
+        for saved in await store.allTasks()
+        where saved.status == .downloading &&
+              !activeIDs.contains(saved.id) &&
+              !parallelIDs.contains(saved.id) {
+            let destination = URL(fileURLWithPath: saved.destinationPath)
+            let diskSize = ((try? FileManager.default.attributesOfItem(atPath: destination.path))?[.size] as? NSNumber)?.int64Value ?? 0
+            let hasResumeData = saved.resumeData?.isEmpty == false
+            let hasValidator = saved.etag.map { !$0.hasPrefix("W/") } != nil || saved.lastModified != nil
+            let canKeepDiskBytes = diskSize > 0 &&
+                (saved.expectedBytes.map { diskSize <= $0 } ?? true) && hasValidator
+
+            if !hasResumeData && !canKeepDiskBytes && diskSize > 0 {
+                try? FileManager.default.removeItem(at: destination)
+            }
+            _ = try? await store.update(id: saved.id) { value in
+                guard value.status == .downloading else { return }
+                if !hasResumeData {
+                    if canKeepDiskBytes {
+                        value.bytesWritten = diskSize
+                    } else {
+                        value.bytesWritten = 0
+                        value.etag = nil
+                        value.lastModified = nil
+                        value.resumeData = nil
+                    }
+                }
+                try value.pause()
+            }
+        }
+
         await startQueuedDownloads()
     }
 
