@@ -71,7 +71,7 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
               let validator = identity.validator,
               let ranges = HTTPRangePlanner.makePlan(
                 totalBytes: identity.totalBytes,
-                preferredConnections: Self.preferredConnections(for: identity.totalBytes)
+                preferredConnections: HTTPRangePlanner.recommendedConnectionCount(totalBytes: identity.totalBytes)
               ) else {
             return nil
         }
@@ -407,15 +407,6 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
             manifest.completed.insert(index)
             try persist(manifest, to: url)
             return manifest
-        }
-    }
-
-    private static func preferredConnections(for totalBytes: Int64) -> Int {
-        switch totalBytes {
-        case ..<(32 * 1024 * 1024): return 2
-        case ..<(128 * 1024 * 1024): return 4
-        case ..<(512 * 1024 * 1024): return 6
-        default: return 8
         }
     }
 
