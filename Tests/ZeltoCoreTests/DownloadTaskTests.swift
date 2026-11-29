@@ -68,6 +68,34 @@ final class DownloadTaskTests: XCTestCase {
         XCTAssertEqual(saved?.resumeData, Data([9, 8, 7]))
     }
 
+    func testStoreCanDeferRecoveryUntilBackgroundSessionRestoration() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let metadata = directory.appendingPathComponent("downloads.json")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let task = try DownloadTask(
+            sourceURL: URL(string: "https://example.com/background")!,
+            destinationPath: directory.appendingPathComponent("not-yet-materialized.tmp").path,
+            status: .downloading,
+            bytesWritten: 8_192,
+            expectedBytes: 65_536,
+            etag: "\"stable\"",
+            resumeData: Data([4, 5, 6])
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode([task]).write(to: metadata)
+
+        let restoredStore = try DownloadStore(fileURL: metadata, recoverInterruptedDownloads: false)
+        let restored = await restoredStore.task(id: task.id)
+        XCTAssertEqual(restored?.status, .downloading)
+        XCTAssertEqual(restored?.bytesWritten, 8_192)
+        XCTAssertEqual(restored?.expectedBytes, 65_536)
+        XCTAssertEqual(restored?.etag, "\"stable\"")
+        XCTAssertEqual(restored?.resumeData, Data([4, 5, 6]))
+    }
+
     func testStoreAutomaticallyRecoversInterruptedTaskUsingFileSize() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let metadata = directory.appendingPathComponent("downloads.json")
