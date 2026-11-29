@@ -318,7 +318,7 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
             let destination = URL(fileURLWithPath: saved.destinationPath)
             let diskSize = ((try? FileManager.default.attributesOfItem(atPath: destination.path))?[.size] as? NSNumber)?.int64Value ?? 0
             let hasResumeData = saved.resumeData?.isEmpty == false
-            let hasValidator = saved.etag.map { !$0.hasPrefix("W/") } != nil || saved.lastModified != nil
+            let hasValidator = saved.etag.map { !$0.hasPrefix("W/") } == true || saved.lastModified != nil
             let canKeepDiskBytes = diskSize > 0 &&
                 (saved.expectedBytes.map { diskSize <= $0 } ?? true) && hasValidator
 
