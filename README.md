@@ -75,6 +75,22 @@ Call `backgroundDownloads.enqueue(id:)` for a queued or paused task. Large eligi
 
 Background URLSession transfers can continue while the app is suspended and iOS can relaunch the app to deliver events. This is not an unconditional guarantee: force-quitting the app, device shutdown, connectivity, server behavior, and system policy can affect transfers. A device-level test is still required.
 
+## Multi-download bandwidth fairness target
+
+The multi-download experience should preserve the single-download speed per file whenever the connection and origin server have enough spare capacity. Example target: if one download sustains 400 KB/s and the available aggregate bandwidth can sustain 800 KB/s, two simultaneous downloads should each aim for approximately 400 KB/s; with three files, the same per-file target requires approximately 1,200 KB/s total.
+
+This is a target, not a promise that concurrency can create bandwidth. All active downloads share the user's real network capacity, and each origin may impose its own limits. When aggregate capacity is constrained, Zelto should distribute measured throughput fairly, avoid allowing one transfer to starve the others, and adapt per-download rates as network conditions change. A configurable per-download target/cap should be separate from the global network limit.
+
+Implementation acceptance criteria:
+- Measure aggregate and per-download throughput over stable sampling windows, excluding startup/reconciliation spikes.
+- Use a bandwidth-aware fair scheduler so active downloads receive comparable shares when they compete for the same constrained connection.
+- Support an optional per-download target speed (for example, 400 KB/s) without claiming it can exceed the available aggregate bandwidth.
+- Rebalance when downloads start, pause, complete, or the network changes; queued downloads must not consume bandwidth.
+- Test one, two, and several simultaneous downloads against a controlled local HTTP server, including constrained bandwidth and unequal file sizes.
+- Report achieved per-file speed and aggregate speed separately; do not label a target as achieved unless measured.
+
+Current status: target documented; scheduler implementation and controlled-network tests pending.
+
 ## Current implementation status
 
 - Download task state model and atomic JSON persistence: implemented
