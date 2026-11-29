@@ -71,6 +71,8 @@ with zipfile.ZipFile(ipa) as archive:
         (app.get("CFBundleIdentifier") == "com.ahmiidev.zelto", "app bundle identifier"),
         (app.get("CFBundlePackageType") == "APPL", "app package type"),
         (app.get("NSSupportsLiveActivities") is True, "Live Activities app capability"),
+        (app.get("UIFileSharingEnabled") is True, "Files app document sharing"),
+        (app.get("LSSupportsOpeningDocumentsInPlace") is True, "Files app opening-in-place support"),
         (bool(app.get("CFBundleVersion")) and bool(app.get("CFBundleShortVersionString")), "app version metadata"),
         (extension.get("CFBundleIdentifier") == "com.ahmiidev.zelto.ZeltoLiveActivity", "extension bundle identifier"),
         (extension.get("CFBundlePackageType") == "XPC!", "extension package type"),
@@ -80,6 +82,6 @@ with zipfile.ZipFile(ipa) as archive:
     failed = [name for passed, name in checks if not passed]
     if failed:
         raise SystemExit("ERROR: IPA metadata validation failed: " + ", ".join(failed))
-    print("IPA metadata validation passed: app + WidgetKit Live Activity extension.")
+    print("IPA metadata validation passed: app + Files sharing + WidgetKit Live Activity extension.")
 PY
 echo "Unsigned Zelto.ipa created and validated. Re-sign before installation."
