@@ -35,6 +35,7 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
     private var session: URLSession!
     private var completionHandler: (() -> Void)?
     private var inFlightBytes: [UUID: [Int: Int64]] = [:]
+    private var lastProgressPersistAt: [UUID: Date] = [:]
     private var responseResults: [Int: (status: Int, valid: Bool)] = [:]
     private var pausingIDs: Set<UUID> = []
     private var deletingIDs: Set<UUID> = []
@@ -362,6 +363,14 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
             (inFlightBytes[metadata.taskID] ?? [:]).values.reduce(Int64(0), +)
         }
         let aggregate = min(metadata.totalBytes, durable + live)
+        let now = Date()
+        let shouldPersist = lock.withLock { () -> Bool in
+            let previous = lastProgressPersistAt[metadata.taskID] ?? .distantPast
+            guard now.timeIntervalSince(previous) >= 0.6 else { return false }
+            lastProgressPersistAt[metadata.taskID] = now
+            return true
+        }
+        guard shouldPersist else { return }
         let store = self.store
         updates.enqueue {
             _ = try? await store.update(id: metadata.taskID) { value in
@@ -603,6 +612,7 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
         }
         lock.withLock {
             inFlightBytes.removeValue(forKey: taskID)
+            lastProgressPersistAt.removeValue(forKey: taskID)
             mergingIDs.remove(taskID)
         }
         onProgress?(taskID)
@@ -612,7 +622,10 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
         _ = try? await store.update(id: taskID) { value in
             if value.status == .downloading { try value.markFailed(message: message) }
         }
-        lock.withLock { mergingIDs.remove(taskID) }
+        lock.withLock {
+            lastProgressPersistAt.removeValue(forKey: taskID)
+            mergingIDs.remove(taskID)
+        }
         onProgress?(taskID)
     }
 
