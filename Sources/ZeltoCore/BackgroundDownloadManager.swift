@@ -461,15 +461,12 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
 
         if statusCode == 206,
            let requestedValidator = downloadTask.originalRequest?.value(forHTTPHeaderField: "If-Range") {
-            let matchesValidator: Bool
-            switch metadata.validatorKind {
-            case "e":
-                matchesValidator = response.value(forHTTPHeaderField: "ETag") == requestedValidator
-            case "m":
-                matchesValidator = response.value(forHTTPHeaderField: "Last-Modified") == requestedValidator
-            default:
-                matchesValidator = false
-            }
+            let matchesValidator = HTTPDownloadResponseValidator.matchesResumeValidator(
+                expectedETag: metadata.validatorKind == "e" ? requestedValidator : nil,
+                expectedLastModified: metadata.validatorKind == "m" ? requestedValidator : nil,
+                etag: response.value(forHTTPHeaderField: "ETag"),
+                lastModified: response.value(forHTTPHeaderField: "Last-Modified")
+            )
             guard matchesValidator else {
                 fileMoveResults[metadata.id] = false
                 fileResponseResults[metadata.id] = (statusCode: 0, expectedBytes: responseExpectedBytes)
