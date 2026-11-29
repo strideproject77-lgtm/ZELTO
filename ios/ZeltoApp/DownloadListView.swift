@@ -391,10 +391,7 @@ struct DownloadListView: View {
                 return
             }
 
-            let documents = try FileManager.default.url(for: .documentDirectory,
-                                                        in: .userDomainMask, appropriateFor: nil, create: true)
-            let folder = documents.appendingPathComponent("Downloads", isDirectory: true)
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let folder = try appDelegate.ensureDownloadsDirectory()
             let id = UUID()
             let name = url.lastPathComponent.isEmpty ? "download" : url.lastPathComponent
             let destination = DownloadDestination.fileURL(in: folder, suggestedName: name, taskID: id)
