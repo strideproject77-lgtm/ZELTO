@@ -11,7 +11,7 @@ public enum DownloadStatus: String, Codable, Sendable {
 public struct DownloadTask: Codable, Equatable, Identifiable, Sendable {
     public let id: UUID
     public var sourceURL: URL
-    public let destinationPath: String
+    public var destinationPath: String
     public var status: DownloadStatus
     public var bytesWritten: Int64
     public var expectedBytes: Int64?
