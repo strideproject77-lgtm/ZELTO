@@ -70,6 +70,7 @@ with zipfile.ZipFile(ipa) as archive:
     checks = [
         (app.get("CFBundleIdentifier") == "com.ahmiidev.zelto", "app bundle identifier"),
         (app.get("CFBundlePackageType") == "APPL", "app package type"),
+        (app.get("CFBundleDisplayName") == "Zelto", "Files app container display name"),
         (app.get("NSSupportsLiveActivities") is True, "Live Activities app capability"),
         (app.get("UIFileSharingEnabled") is True, "Files app document sharing"),
         (app.get("LSSupportsOpeningDocumentsInPlace") is True, "Files app opening-in-place support"),
