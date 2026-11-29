@@ -18,7 +18,6 @@ struct DownloadListView: View {
     @State private var liveSpeeds: [UUID: Double] = [:]
     @State private var peakSpeeds: [UUID: Double] = [:]
     @State private var speedHistory: [UUID: [Double]] = [:]
-    @State private var lastByteProgressAt: [UUID: Date] = [:]
 
     private struct SpeedSample {
         let bytes: Int64
@@ -28,7 +27,6 @@ struct DownloadListView: View {
     private var activeCount: Int { tasks.filter { $0.status == .downloading }.count }
     private var completedCount: Int { tasks.filter { $0.status == .completed }.count }
     private var queuedCount: Int { tasks.filter { $0.status == .queued }.count }
-    private var totalBytes: Int64 { tasks.reduce(0) { $0 + $1.bytesWritten } }
 
     var body: some View {
         NavigationStack {
@@ -333,7 +331,6 @@ struct DownloadListView: View {
             speedSamples[id] = nil
             peakSpeeds[id] = nil
             speedHistory[id] = nil
-            lastByteProgressAt[id] = nil
             await reloadTasks()
         } catch { errorMessage = error.localizedDescription }
     }
@@ -543,13 +540,18 @@ private struct DownloadCard: View {
                     }
                     .tint(.orange)
                     .buttonStyle(.bordered)
-                } else if task.status == .paused || task.status == .queued || task.status == .failed {
+                } else if task.status == .paused || task.status == .failed {
                     Button(action: onResume) {
                         Label("Resume", systemImage: "play.fill")
                             .frame(maxWidth: .infinity)
                     }
                     .tint(.cyan)
                     .buttonStyle(.borderedProminent)
+                } else if task.status == .queued {
+                    Label("Waiting in queue", systemImage: "clock.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.orange)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
                     Label("Saved on device", systemImage: "checkmark.icloud.fill")
                         .font(.caption.weight(.medium))
