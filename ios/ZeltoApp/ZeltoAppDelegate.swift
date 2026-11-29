@@ -7,6 +7,7 @@ final class ZeltoAppDelegate: NSObject, UIApplicationDelegate {
     private(set) var downloadStore: DownloadStore?
     private(set) var backgroundDownloads: BackgroundDownloadManager?
     private(set) var startupError: String?
+    private(set) var downloadsDirectoryURL: URL?
 
     func application(
         _ application: UIApplication,
@@ -27,9 +28,11 @@ final class ZeltoAppDelegate: NSObject, UIApplicationDelegate {
             )
             let downloads = documents.appendingPathComponent("Downloads", isDirectory: true)
             try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+            downloadsDirectoryURL = downloads
 
             let store = try DownloadStore(
-                fileURL: support.appendingPathComponent("zelto-downloads.json")
+                fileURL: support.appendingPathComponent("zelto-downloads.json"),
+                recoverInterruptedDownloads: false
             )
             let manager = BackgroundDownloadManager(store: store)
             downloadStore = store
@@ -47,6 +50,22 @@ final class ZeltoAppDelegate: NSObject, UIApplicationDelegate {
             startupError = error.localizedDescription
         }
         return true
+    }
+
+    /// Recreates and returns the user-visible download directory before any task is queued.
+    func ensureDownloadsDirectory() throws -> URL {
+        let documents = try FileManager.default.url(
+            for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true
+        )
+        let directory = documents.appendingPathComponent("Downloads", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        downloadsDirectoryURL = directory
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: directory.path, isDirectory: &isDirectory),
+              isDirectory.boolValue else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        return directory
     }
 
     /// Move completed/paused legacy files into the user-visible Documents folder.
