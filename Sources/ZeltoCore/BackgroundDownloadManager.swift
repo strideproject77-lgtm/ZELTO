@@ -82,6 +82,9 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
             try await moveTaskToQueue(id: id)
             return -1
         }
+        if !reservation && !runningIDs.contains(id) && lock.withLock({ startingTaskIDs.contains(id) }) {
+            return -1
+        }
         defer {
             if reservation {
                 lock.withLock { startingTaskIDs.remove(id) }
@@ -278,6 +281,7 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
     private func reserveSlot(for id: UUID, runningIDs: Set<UUID>) -> Bool? {
         lock.withLock {
             if runningIDs.contains(id) { return false }
+            if startingTaskIDs.contains(id) { return false }
             let occupied = runningIDs.union(startingTaskIDs)
             guard occupied.count < Self.maximumConcurrentDownloads else { return nil }
             startingTaskIDs.insert(id)
@@ -303,10 +307,13 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
 
     private func runningTaskIDs() async -> Set<UUID> {
         let singleTasks = await allDownloadTasks()
-        let singleIDs = Set(singleTasks.compactMap { task -> UUID? in
-            guard task.state == .running else { return nil }
-            return Self.parseTaskDescription(task.taskDescription)?.id
-        })
+        var singleIDs: Set<UUID> = []
+        for task in singleTasks {
+            guard let id = Self.parseTaskDescription(task.taskDescription)?.id,
+                  let saved = await store.task(id: id),
+                  saved.status == .downloading else { continue }
+            singleIDs.insert(id)
+        }
         return singleIDs.union(await parallelDownloads.runningTaskIDs())
     }
 
