@@ -129,6 +129,9 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
             )
         }
 
+        // The range coordinator probes and restores its manifest before starting
+        // fresh network work. Ignore those reconciliation bytes during that phase.
+        resetSpeedTelemetry(id: id, bytesWritten: active.bytesWritten, warmupDuration: 60)
         if let parallelTaskIdentifier = try await parallelDownloads.enqueue(task: active) {
             if let latest = await store.task(id: id) {
                 resetSpeedTelemetry(id: id, bytesWritten: latest.bytesWritten)
@@ -377,7 +380,7 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
                 lastBytes: currentBytes,
                 lastDate: now,
                 startedBytes: effectiveOffset,
-                startedAt: now,
+                startedAt: now.addingTimeInterval(warmupDuration),
                 smoothedSpeed: 0,
                 lastPositiveAt: now
             )
@@ -587,7 +590,7 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
 
     /// Starts a fresh measurement window at a known durable byte offset.
     /// Restored bytes are progress, not network throughput from this session.
-    private func resetSpeedTelemetry(id: UUID, bytesWritten: Int64) {
+    private func resetSpeedTelemetry(id: UUID, bytesWritten: Int64, warmupDuration: TimeInterval = 0) {
         let now = Date()
         lock.withLock {
             speedTelemetry[id] = DownloadSpeedTelemetry(
