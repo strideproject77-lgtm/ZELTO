@@ -17,6 +17,8 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
         let ranges: [HTTPByteRange]
         var completed: Set<Int>
         var retryAttempts: [Int: Int]? = nil
+        var resumeDataByIndex: [Int: Data]? = nil
+        var partialBytesByIndex: [Int: Int64]? = nil
     }
 
     private struct TaskMetadata: Codable {
@@ -142,9 +144,10 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
 
         let durableBytes = current.ranges.filter { current.completed.contains($0.index) }
             .reduce(Int64(0)) { $0 + $1.byteCount }
+        let savedPartialBytes = current.partialBytesByIndex?.values.reduce(Int64(0), +) ?? 0
         _ = try? await store.update(id: task.id) { value in
             guard value.status == .downloading else { return }
-            value.bytesWritten = durableBytes
+            value.bytesWritten = min(identity.totalBytes, durableBytes + savedPartialBytes)
             value.expectedBytes = identity.totalBytes
             value.etag = identity.etag
             value.lastModified = identity.lastModified
@@ -160,13 +163,18 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
 
         var firstIdentifier: Int?
         for range in pending {
-            var request = URLRequest(url: task.sourceURL)
-            request.httpMethod = "GET"
-            request.timeoutInterval = 120
-            request.setValue("bytes=\(range.lowerBound)-\(range.upperBound)", forHTTPHeaderField: "Range")
-            request.setValue(validator, forHTTPHeaderField: "If-Range")
-            request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
-            let download = session.downloadTask(with: request)
+            let download: URLSessionDownloadTask
+            if let resumeData = current.resumeDataByIndex?[range.index], !resumeData.isEmpty {
+                download = session.downloadTask(withResumeData: resumeData)
+            } else {
+                var request = URLRequest(url: task.sourceURL)
+                request.httpMethod = "GET"
+                request.timeoutInterval = 120
+                request.setValue("bytes=\(range.lowerBound)-\(range.upperBound)", forHTTPHeaderField: "Range")
+                request.setValue(validator, forHTTPHeaderField: "If-Range")
+                request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+                download = session.downloadTask(with: request)
+            }
             let metadata = TaskMetadata(taskID: task.id, destinationPath: task.destinationPath,
                                         directoryPath: directory.path, index: range.index,
                                         lowerBound: range.lowerBound, upperBound: range.upperBound,
@@ -211,37 +219,57 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
             return (active, metadata)
         }
 
-        // Suspend, rather than cancel, background range tasks. Cancelling a
-        // URLSessionDownloadTask discards its unfinished temporary segment;
-        // that was the reason pause could report 0% until a whole range finished.
-        for (task, _) in tasks where task.state == .running {
-            task.suspend()
+        // Produce URLSession resume payloads for every unfinished range. Suspended
+        // background tasks can be discarded when iOS terminates the app process;
+        // resume payloads are stored in the manifest and survive that lifecycle.
+        var captured: [(TaskMetadata, Data?, Int64)] = []
+        for (task, metadata) in tasks {
+            let observed = max(
+                Int64(max(0, task.progress.completedUnitCount)),
+                lock.withLock { inFlightBytes[id]?[metadata.index] ?? 0 },
+                max(0, task.countOfBytesReceived)
+            )
+            let resumeData: Data? = await withCheckedContinuation { continuation in
+                task.cancel(byProducingResumeData: { data in
+                    continuation.resume(returning: data)
+                })
+            }
+            captured.append((metadata, resumeData, observed))
         }
 
         if let saved = await store.task(id: id) {
-            let completed = completedSegmentIndices(for: saved)
+            let directory = segmentDirectory(for: saved)
+            let manifestURL = directory.appendingPathComponent("manifest.json")
             var activeBytes: Int64 = 0
-            var progressByIndex: [Int: Int64] = [:]
-            for (task, metadata) in tasks {
-                guard !completed.contains(metadata.index) else { continue }
-                let segmentLength = metadata.upperBound - metadata.lowerBound + 1
-                let observed = min(segmentLength, max(
-                    Int64(max(0, task.progress.completedUnitCount)),
-                    lock.withLock { inFlightBytes[id]?[metadata.index] ?? 0 }
-                ))
-                progressByIndex[metadata.index] = observed
-                activeBytes += observed
+            lock.withLock {
+                if var manifest = try? JSONDecoder().decode(Manifest.self, from: Data(contentsOf: manifestURL)) {
+                    var resumeData = manifest.resumeDataByIndex ?? [:]
+                    var partialBytes = manifest.partialBytesByIndex ?? [:]
+                    for (metadata, data, observed) in captured where !manifest.completed.contains(metadata.index) {
+                        if let data, !data.isEmpty {
+                            resumeData[metadata.index] = data
+                            let length = metadata.upperBound - metadata.lowerBound + 1
+                            partialBytes[metadata.index] = min(length, observed)
+                        } else {
+                            resumeData.removeValue(forKey: metadata.index)
+                            partialBytes.removeValue(forKey: metadata.index)
+                        }
+                    }
+                    manifest.resumeDataByIndex = resumeData
+                    manifest.partialBytesByIndex = partialBytes
+                    try? persist(manifest, to: manifestURL)
+                    activeBytes = partialBytes.values.reduce(Int64(0), +)
+                }
+                inFlightBytes.removeValue(forKey: id)
             }
             let durable = durableByteCount(for: saved)
-            let pausedBytes = min(saved.expectedBytes ?? Int64.max,
-                                  max(saved.bytesWritten, durable + activeBytes))
+            let pausedBytes = min(saved.expectedBytes ?? Int64.max, durable + activeBytes)
             _ = try? await store.update(id: id) { value in
                 if value.status == .downloading {
                     value.bytesWritten = max(value.bytesWritten, pausedBytes)
                     try value.pause()
                 }
             }
-            lock.withLock { inFlightBytes[id] = progressByIndex }
         } else {
             lock.withLock { inFlightBytes.removeValue(forKey: id) }
         }
@@ -637,6 +665,8 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
             }
             manifest.completed.insert(index)
             manifest.retryAttempts?.removeValue(forKey: index)
+            manifest.resumeDataByIndex?.removeValue(forKey: index)
+            manifest.partialBytesByIndex?.removeValue(forKey: index)
             try persist(manifest, to: url)
             return manifest
         }
