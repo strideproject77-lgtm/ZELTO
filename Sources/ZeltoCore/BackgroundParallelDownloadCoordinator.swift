@@ -404,7 +404,7 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
         updates.enqueue {
             _ = try? await store.update(id: metadata.taskID) { value in
                 guard value.status == .downloading else { return }
-                value.bytesWritten = aggregate
+                value.bytesWritten = max(value.bytesWritten, aggregate)
                 value.expectedBytes = metadata.totalBytes
             }
             self.onProgress?(metadata.taskID)
