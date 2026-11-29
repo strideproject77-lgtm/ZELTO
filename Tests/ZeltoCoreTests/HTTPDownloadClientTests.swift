@@ -3,6 +3,18 @@ import XCTest
 @testable import ZeltoCore
 
 final class HTTPDownloadClientTests: XCTestCase {
+
+    func testURLSessionCancellationIsNormalizedToCancellationError() {
+        let error = HTTPDownloadErrorNormalizer.normalize(URLError(.cancelled))
+        XCTAssertTrue(error is CancellationError)
+    }
+
+    func testNonCancellationURLErrorIsPreserved() {
+        let original = URLError(.timedOut)
+        let normalized = HTTPDownloadErrorNormalizer.normalize(original)
+        XCTAssertEqual((normalized as? URLError)?.code, .timedOut)
+    }
+
     func testHTTPErrorResponseIsRejectedEvenWhenBodyIsPresent() {
         let message = HTTPDownloadResponseValidator.failureMessage(
             statusCode: 404, expectedBytes: 9, actualBytes: 9
