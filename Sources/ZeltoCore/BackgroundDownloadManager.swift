@@ -228,7 +228,7 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
         // Suspending preserves the task identifier, response, offset and daemon
         // state so enqueue()/reconcileAfterRelaunch() can resume this exact task.
         lock.withLock { pausingTaskIDs.insert(id) }
-        task.suspend()
+        if task.state == .running { task.suspend() }
 
         let response = task.response as? HTTPURLResponse
         let requestedOffset = lock.withLock { downloadOffsets[id] ?? 0 }
