@@ -53,4 +53,33 @@ ditto "$APP" "$STAGE/Payload/$(basename "$APP")"
 rm -f "$ROOT/Zelto.ipa"
 (cd "$STAGE" && /usr/bin/zip -qry "$ROOT/Zelto.ipa" Payload)
 test -s "$ROOT/Zelto.ipa"; unzip -t "$ROOT/Zelto.ipa" >/dev/null
-echo "Unsigned Zelto.ipa created. Re-sign before installation."
+
+# Validate the archive's install-critical metadata before publishing an IPA.
+python3 - "$ROOT/Zelto.ipa" <<'PY'
+import plistlib, sys, zipfile
+ipa = sys.argv[1]
+with zipfile.ZipFile(ipa) as archive:
+    names = set(archive.namelist())
+    app_path = "Payload/Zelto.app/Info.plist"
+    extension_path = "Payload/Zelto.app/PlugIns/ZeltoLiveActivity.appex/Info.plist"
+    missing = [p for p in (app_path, extension_path) if p not in names]
+    if missing:
+        raise SystemExit("ERROR: IPA is missing required Info.plist: " + ", ".join(missing))
+    app = plistlib.loads(archive.read(app_path))
+    extension = plistlib.loads(archive.read(extension_path))
+    checks = [
+        (app.get("CFBundleIdentifier") == "com.ahmiidev.zelto", "app bundle identifier"),
+        (app.get("CFBundlePackageType") == "APPL", "app package type"),
+        (app.get("NSSupportsLiveActivities") is True, "Live Activities app capability"),
+        (bool(app.get("CFBundleVersion")) and bool(app.get("CFBundleShortVersionString")), "app version metadata"),
+        (extension.get("CFBundleIdentifier") == "com.ahmiidev.zelto.ZeltoLiveActivity", "extension bundle identifier"),
+        (extension.get("CFBundlePackageType") == "XPC!", "extension package type"),
+        (extension.get("NSExtension", {}).get("NSExtensionPointIdentifier") == "com.apple.widgetkit-extension", "WidgetKit extension point"),
+        (bool(extension.get("CFBundleVersion")) and bool(extension.get("CFBundleShortVersionString")), "extension version metadata"),
+    ]
+    failed = [name for passed, name in checks if not passed]
+    if failed:
+        raise SystemExit("ERROR: IPA metadata validation failed: " + ", ".join(failed))
+    print("IPA metadata validation passed: app + WidgetKit Live Activity extension.")
+PY
+echo "Unsigned Zelto.ipa created and validated. Re-sign before installation."
