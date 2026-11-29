@@ -21,6 +21,18 @@ public struct HTTPByteRange: Codable, Equatable, Sendable {
 
 /// Deterministic range partitioning, independently testable without networking.
 public enum HTTPRangePlanner {
+    /// Conservative connection scaling: small downloads avoid connection
+    /// overhead, while very large files can use up to eight independent ranges.
+    public static func recommendedConnectionCount(totalBytes: Int64) -> Int {
+        switch totalBytes {
+        case ..<(8 * 1024 * 1024): return 1
+        case ..<(32 * 1024 * 1024): return 2
+        case ..<(128 * 1024 * 1024): return 4
+        case ..<(512 * 1024 * 1024): return 6
+        default: return 8
+        }
+    }
+
     public static func makePlan(totalBytes: Int64, preferredConnections: Int = 4,
                                 minimumSegmentBytes: Int64 = 4 * 1024 * 1024) -> [HTTPByteRange]? {
         guard totalBytes >= minimumSegmentBytes * 2,
