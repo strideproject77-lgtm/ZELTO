@@ -676,9 +676,9 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
             : task.sourceURL.lastPathComponent
         let attributes = DownloadActivityAttributes(downloadID: task.id, fileName: fileName)
         let telemetry = lock.withLock { speedTelemetry[task.id] }
-        let elapsed = telemetry.map { max(0.001, now.timeIntervalSince($0.startedAt)) } ?? 0
+        let elapsed = telemetry.map { now.timeIntervalSince($0.startedAt) } ?? 0
         let averageSpeed = telemetry.map {
-            Double(max(0, task.bytesWritten - $0.startedBytes)) / elapsed
+            elapsed > 0 ? Double(max(0, task.bytesWritten - $0.startedBytes)) / elapsed : 0
         } ?? 0
         let liveSpeed = task.status == .downloading ? (telemetry?.smoothedSpeed ?? 0) : 0
         let remaining = task.expectedBytes.map { max(0, $0 - task.bytesWritten) }
