@@ -69,10 +69,13 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
     @discardableResult
     public func enqueue(id: UUID) async throws -> Int {
         let existingTasks = await allDownloadTasks()
-        let runningSingleIDs = Set(existingTasks.compactMap { task -> UUID? in
-            guard task.state == .running else { return nil }
-            return Self.parseTaskDescription(task.taskDescription)?.id
-        })
+        var runningSingleIDs: Set<UUID> = []
+        for task in existingTasks {
+            guard let taskID = Self.parseTaskDescription(task.taskDescription)?.id,
+                  let saved = await store.task(id: taskID),
+                  saved.status == .downloading else { continue }
+            runningSingleIDs.insert(taskID)
+        }
         let runningIDs = runningSingleIDs.union(await parallelDownloads.runningTaskIDs())
 
         guard let reservation = reserveSlot(for: id, runningIDs: runningIDs) else {
