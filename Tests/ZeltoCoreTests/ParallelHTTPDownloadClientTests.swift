@@ -3,6 +3,14 @@ import XCTest
 @testable import ZeltoCore
 
 final class ParallelHTTPDownloadClientTests: XCTestCase {
+    func testAdaptiveConnectionCountScalesWithFileSize() {
+        XCTAssertEqual(HTTPRangePlanner.recommendedConnectionCount(totalBytes: 7 * 1024 * 1024), 1)
+        XCTAssertEqual(HTTPRangePlanner.recommendedConnectionCount(totalBytes: 8 * 1024 * 1024), 2)
+        XCTAssertEqual(HTTPRangePlanner.recommendedConnectionCount(totalBytes: 32 * 1024 * 1024), 4)
+        XCTAssertEqual(HTTPRangePlanner.recommendedConnectionCount(totalBytes: 128 * 1024 * 1024), 6)
+        XCTAssertEqual(HTTPRangePlanner.recommendedConnectionCount(totalBytes: 512 * 1024 * 1024), 8)
+    }
+
     func testRangePlannerCreatesContiguousBalancedRanges() throws {
         let total: Int64 = 20 * 1024 * 1024 + 7
         let ranges = try XCTUnwrap(HTTPRangePlanner.makePlan(
