@@ -227,13 +227,38 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
             task.cancel { [weak self] resumeData in
                 guard let self else { continuation.resume(); return }
                 Task {
+                    let response = task.response as? HTTPURLResponse
+                    let requestedOffset = self.lock.withLock { self.downloadOffsets[id] ?? 0 }
+                    let effectiveOffset = response?.statusCode == 200 ? 0 : requestedOffset
+                    let received = max(0, task.countOfBytesReceived)
+                    let resumableBytes = (resumeData?.isEmpty == false)
+                        ? effectiveOffset + received
+                        : 0
                     _ = try? await self.store.update(id: id) { value in
-                        if value.status == .downloading { try value.pause(resumeData: resumeData) }
+                        guard value.status == .downloading else { return }
+                        if resumeData?.isEmpty == false {
+                            value.bytesWritten = max(value.bytesWritten, resumableBytes)
+                            if let etag = response?.value(forHTTPHeaderField: "ETag") { value.etag = etag }
+                            if let modified = response?.value(forHTTPHeaderField: "Last-Modified") { value.lastModified = modified }
+                            try value.pause(resumeData: resumeData)
+                        } else {
+                            // URLSession's temporary download file is not a durable
+                            // destination. If it cannot produce resume data, do not
+                            // persist transient network bytes as completed progress.
+                            value.bytesWritten = 0
+                            value.etag = nil
+                            value.lastModified = nil
+                            try value.pause()
+                        }
                     }
                     if let latest = await self.store.task(id: id) {
                         await self.syncLiveActivity(for: latest, force: true)
                     }
-                    self.lock.withLock { self.pausingTaskIDs.remove(id) }
+                    self.lock.withLock {
+                        self.pausingTaskIDs.remove(id)
+                        self.downloadOffsets.removeValue(forKey: id)
+                        self.lastProgressPersistAt.removeValue(forKey: id)
+                    }
                     continuation.resume()
                 }
             }
