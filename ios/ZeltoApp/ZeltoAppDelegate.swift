@@ -68,6 +68,11 @@ final class ZeltoAppDelegate: NSObject, UIApplicationDelegate {
               isDirectory.boolValue else {
             throw CocoaError(.fileWriteUnknown)
         }
+        // Verify that the folder is writable instead of showing a green
+        // storage indicator based on existence alone.
+        let probe = directory.appendingPathComponent(".zelto-storage-check")
+        try Data("Zelto".utf8).write(to: probe, options: .atomic)
+        try FileManager.default.removeItem(at: probe)
         return directory
     }
 
