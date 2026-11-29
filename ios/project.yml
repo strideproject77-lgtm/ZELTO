@@ -30,6 +30,7 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: Zelto
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.utilities
         INFOPLIST_KEY_NSSupportsLiveActivities: YES
+        INFOPLIST_KEY_NSSupportsLiveActivitiesFrequentUpdates: YES
         IPHONEOS_DEPLOYMENT_TARGET: "16.0"
         CODE_SIGNING_ALLOWED: NO
   ZeltoLiveActivity:
