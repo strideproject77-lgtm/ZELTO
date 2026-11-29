@@ -49,7 +49,9 @@ public final class HTTPDownloadClient: @unchecked Sendable {
     public init(configuration: URLSessionConfiguration = .default) {
         // Foreground transfers should wait for Wi-Fi/cellular connectivity to
         // return instead of failing immediately during a temporary outage.
+        #if !canImport(FoundationNetworking)
         configuration.waitsForConnectivity = true
+        #endif
         self.configuration = configuration
     }
 
