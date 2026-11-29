@@ -39,12 +39,15 @@ final class ZeltoAppDelegate: NSObject, UIApplicationDelegate {
             backgroundDownloads = manager
 
             Task {
+                // First let URLSession restore its owned transfers. Stale
+                // single-stream records become paused only after this reconciliation,
+                // so the legacy-file migration can safely move them in the same launch.
+                await manager.reconcileAfterRelaunch()
                 await migrateLegacyDownloads(
                     store: store,
                     oldDirectory: support.appendingPathComponent("Downloads", isDirectory: true),
                     newDirectory: downloads
                 )
-                await manager.reconcileAfterRelaunch()
             }
         } catch {
             startupError = error.localizedDescription
