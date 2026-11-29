@@ -21,6 +21,8 @@ public struct HTTPByteRange: Codable, Equatable, Sendable {
 
 /// Deterministic range partitioning, independently testable without networking.
 public enum HTTPRangePlanner {
+    public static let maximumConnectionsPerHost = 8
+
     /// Conservative connection scaling: small downloads avoid connection
     /// overhead, while very large files can use up to eight independent ranges.
     public static func recommendedConnectionCount(totalBytes: Int64) -> Int {
@@ -28,7 +30,7 @@ public enum HTTPRangePlanner {
         case ..<(8 * 1024 * 1024): return 1
         case ..<(32 * 1024 * 1024): return 4
         case ..<(128 * 1024 * 1024): return 6
-        default: return 8
+        default: return maximumConnectionsPerHost
         }
     }
 
@@ -99,7 +101,7 @@ public final class ParallelHTTPDownloadClient: @unchecked Sendable {
     public init(session: URLSession = .shared, preferredConnections: Int = 8,
                 minimumFileSize: Int64 = ParallelHTTPDownloadClient.defaultMinimumFileSize) {
         self.session = session
-        self.preferredConnections = min(8, max(2, preferredConnections))
+        self.preferredConnections = min(HTTPRangePlanner.maximumConnectionsPerHost, max(2, preferredConnections))
         self.minimumFileSize = max(1, minimumFileSize)
     }
 
