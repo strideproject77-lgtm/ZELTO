@@ -82,11 +82,12 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
             }
             lock.withLock { inFlightBytes[task.id] = progressByIndex }
             let durable = durableByteCount(for: task)
+            let restoredBytes = min(task.expectedBytes ?? Int64.max,
+                                    max(task.bytesWritten, durable + resumedBytes))
             _ = try? await store.update(id: task.id) { value in
                 if value.status == .paused || value.status == .queued { try value.start() }
                 if value.status == .downloading {
-                    value.bytesWritten = min(value.expectedBytes ?? Int64.max,
-                                             max(value.bytesWritten, durable + resumedBytes))
+                    value.bytesWritten = max(value.bytesWritten, restoredBytes)
                 }
             }
             for (active, _) in existingForDownload where active.state == .suspended {
@@ -214,10 +215,11 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
                 activeBytes += observed
             }
             let durable = durableByteCount(for: saved)
+            let pausedBytes = min(saved.expectedBytes ?? Int64.max,
+                                  max(saved.bytesWritten, durable + activeBytes))
             _ = try? await store.update(id: id) { value in
                 if value.status == .downloading {
-                    value.bytesWritten = min(value.expectedBytes ?? Int64.max,
-                                             max(value.bytesWritten, durable + activeBytes))
+                    value.bytesWritten = max(value.bytesWritten, pausedBytes)
                     try value.pause()
                 }
             }
