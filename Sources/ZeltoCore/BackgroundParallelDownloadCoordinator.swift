@@ -285,9 +285,7 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
         }
 
         do {
-            try? FileManager.default.removeItem(at: part)
-            try FileManager.default.moveItem(at: location, to: part)
-            let manifestURL = directory.appendingPathComponent("manifest.json")
+            try moveValidatedSegment(from: location, metadata: metadata, directory: directory)
             guard let manifest = try recordCompletedSegment(metadata.index, directory: directory) else {
                 throw BackgroundParallelError.manifestUnavailable
             }
@@ -394,6 +392,38 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         try encoder.encode(manifest).write(to: url, options: .atomic)
+    }
+
+    /// Validate the durable manifest and task identity before accepting a
+    /// temporary file. This also rejects late callbacks after a deletion, even
+    /// if the app process was relaunched and its in-memory tombstone was lost.
+    private func moveValidatedSegment(from location: URL, metadata: TaskMetadata,
+                                      directory: URL) throws {
+        try lock.withLock {
+            guard !deletingIDs.contains(metadata.taskID) else {
+                throw BackgroundParallelError.taskDeleted
+            }
+            let manifestURL = directory.appendingPathComponent("manifest.json")
+            guard let manifest = try? JSONDecoder().decode(
+                Manifest.self, from: Data(contentsOf: manifestURL)
+            ) else {
+                throw BackgroundParallelError.manifestUnavailable
+            }
+            let validator = manifest.etag.flatMap { $0.hasPrefix("W/") ? nil : $0 }
+                ?? manifest.lastModified
+            guard manifest.destinationPath == metadata.destinationPath,
+                  manifest.totalBytes == metadata.totalBytes,
+                  validator == metadata.validator,
+                  let range = manifest.ranges.first(where: { $0.index == metadata.index }),
+                  range.lowerBound == metadata.lowerBound,
+                  range.upperBound == metadata.upperBound,
+                  fileSize(location) == range.byteCount else {
+                throw BackgroundParallelError.segmentSizeMismatch
+            }
+            let part = segmentURL(metadata.index, directory: directory)
+            try? FileManager.default.removeItem(at: part)
+            try FileManager.default.moveItem(at: location, to: part)
+        }
     }
 
     /// Serializes concurrent delegate callbacks so two completed ranges cannot
@@ -545,7 +575,7 @@ private struct BackgroundResourceIdentity {
 }
 
 private enum BackgroundParallelError: Error {
-    case rangeUnsupported, manifestUnavailable, stagingUnavailable
+    case rangeUnsupported, manifestUnavailable, stagingUnavailable, taskDeleted
     case segmentSizeMismatch, finalSizeMismatch
 }
 
