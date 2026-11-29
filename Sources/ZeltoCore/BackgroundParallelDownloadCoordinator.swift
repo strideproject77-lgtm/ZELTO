@@ -38,6 +38,7 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
     private var responseResults: [Int: (status: Int, valid: Bool)] = [:]
     private var pausingIDs: Set<UUID> = []
     private var pendingPauseTaskIDs: [UUID: Set<Int>] = [:]
+    private var completedPauseTaskIDs: [UUID: Set<Int>] = [:]
     private var pauseContinuations: [UUID: [CheckedContinuation<Void, Never>]] = [:]
     private var deletingIDs: Set<UUID> = []
     private var mergingIDs: Set<UUID> = []
@@ -157,16 +158,19 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
     }
 
     public func pause(id: UUID) async {
+        lock.withLock {
+            pausingIDs.insert(id)
+            completedPauseTaskIDs[id] = []
+        }
         let tasks = await allTasks().filter { Self.metadata(from: $0.taskDescription)?.taskID == id }
 
         // Wait until URLSession has delivered didCompleteWithError for every
         // cancelled range. didFinishDownloadingTo runs before that callback,
-        // so any range that completed at the pause boundary is first committed
-        // to the manifest and included in the durable byte count below.
-        await withCheckedContinuation { continuation in
+        // so completed ranges are committed before durable progress is read.
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             let shouldCancel = lock.withLock { () -> Bool in
-                pausingIDs.insert(id)
-                let taskIDs = Set(tasks.map(\\.taskIdentifier))
+                let alreadyCompleted = completedPauseTaskIDs.removeValue(forKey: id) ?? []
+                let taskIDs = Set(tasks.map(\.taskIdentifier)).subtracting(alreadyCompleted)
                 guard !taskIDs.isEmpty else { return false }
                 pendingPauseTaskIDs[id] = taskIDs
                 pauseContinuations[id, default: []].append(continuation)
@@ -190,11 +194,11 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
         lock.withLock {
             pausingIDs.remove(id)
             pendingPauseTaskIDs.removeValue(forKey: id)
+            completedPauseTaskIDs.removeValue(forKey: id)
             inFlightBytes.removeValue(forKey: id)
         }
         onProgress?(id)
     }
-
     public func delete(id: UUID) async {
         let tasks = await allTasks().filter { Self.metadata(from: $0.taskDescription)?.taskID == id }
         lock.withLock { deletingIDs.insert(id) }
@@ -355,13 +359,17 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
         let state = lock.withLock { () -> (result: (status: Int, valid: Bool)?, waiters: [CheckedContinuation<Void, Never>], stopping: Bool) in
             let result = responseResults.removeValue(forKey: task.taskIdentifier)
             var waiters: [CheckedContinuation<Void, Never>] = []
-            if var pending = pendingPauseTaskIDs[metadata.taskID] {
-                pending.remove(task.taskIdentifier)
-                if pending.isEmpty {
-                    pendingPauseTaskIDs.removeValue(forKey: metadata.taskID)
-                    waiters = pauseContinuations.removeValue(forKey: metadata.taskID) ?? []
+            if pausingIDs.contains(metadata.taskID) {
+                if var pending = pendingPauseTaskIDs[metadata.taskID] {
+                    pending.remove(task.taskIdentifier)
+                    if pending.isEmpty {
+                        pendingPauseTaskIDs.removeValue(forKey: metadata.taskID)
+                        waiters = pauseContinuations.removeValue(forKey: metadata.taskID) ?? []
+                    } else {
+                        pendingPauseTaskIDs[metadata.taskID] = pending
+                    }
                 } else {
-                    pendingPauseTaskIDs[metadata.taskID] = pending
+                    completedPauseTaskIDs[metadata.taskID, default: []].insert(task.taskIdentifier)
                 }
             }
             return (result, waiters,
