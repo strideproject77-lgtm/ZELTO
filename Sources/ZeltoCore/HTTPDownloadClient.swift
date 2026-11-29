@@ -68,7 +68,10 @@ public final class HTTPDownloadClient: @unchecked Sendable {
             existingSize = 0
         }
 
-        let canResume = existingSize > 0 && (task.etag != nil || task.lastModified != nil)
+        let resumeValidator = HTTPDownloadResponseValidator.resumeValidator(
+            etag: task.etag, lastModified: task.lastModified
+        )
+        let canResume = existingSize > 0 && resumeValidator != nil
         let offset = canResume ? existingSize : 0
         if !canResume { try? manager.removeItem(at: destination) }
 
@@ -77,13 +80,16 @@ public final class HTTPDownloadClient: @unchecked Sendable {
         request.timeoutInterval = 60
         if offset > 0 {
             request.setValue("bytes=\(offset)-", forHTTPHeaderField: "Range")
-            request.setValue(task.etag ?? task.lastModified, forHTTPHeaderField: "If-Range")
+            request.setValue(resumeValidator, forHTTPHeaderField: "If-Range")
         }
 
         let transfer = HTTPFileTransfer(configuration: configuration)
         return try await withTaskCancellationHandler {
             try await transfer.run(request: request, destination: destination,
-                                   requestedOffset: offset, progress: progress)
+                                   requestedOffset: offset,
+                                   expectedETag: offset > 0 && task.etag?.hasPrefix("W/") != true ? task.etag : nil,
+                                   expectedLastModified: offset > 0 && (task.etag?.hasPrefix("W/") == true || task.etag == nil) ? task.lastModified : nil,
+                                   progress: progress)
         } onCancel: {
             transfer.cancel()
         }
@@ -92,7 +98,10 @@ public final class HTTPDownloadClient: @unchecked Sendable {
     public func request(for task: DownloadTask, existingBytes: Int64) -> URLRequest {
         var request = URLRequest(url: task.sourceURL)
         request.httpMethod = "GET"
-        if existingBytes > 0, let validator = task.etag ?? task.lastModified {
+        if existingBytes > 0,
+           let validator = HTTPDownloadResponseValidator.resumeValidator(
+                etag: task.etag, lastModified: task.lastModified
+           ) {
             request.setValue("bytes=\(existingBytes)-", forHTTPHeaderField: "Range")
             request.setValue(validator, forHTTPHeaderField: "If-Range")
         }
@@ -114,7 +123,8 @@ private final class HTTPFileTransfer: NSObject, URLSessionDataDelegate, @uncheck
     private var expectedBytes: Int64?
     private var etag: String?
     private var lastModified: String?
-    private var expectedValidator: String?
+    private var expectedETag: String?
+    private var expectedLastModified: String?
     private var progress: (@Sendable (HTTPDownloadProgress) -> Void)?
     private var terminalError: Error?
     private var finished = false
@@ -122,6 +132,7 @@ private final class HTTPFileTransfer: NSObject, URLSessionDataDelegate, @uncheck
     init(configuration: URLSessionConfiguration) { self.configuration = configuration }
 
     func run(request: URLRequest, destination: URL, requestedOffset: Int64,
+             expectedETag: String?, expectedLastModified: String?,
              progress: (@Sendable (HTTPDownloadProgress) -> Void)?) async throws -> HTTPDownloadResult {
         try await withCheckedThrowingContinuation { continuation in
             lock.lock()
@@ -129,7 +140,8 @@ private final class HTTPFileTransfer: NSObject, URLSessionDataDelegate, @uncheck
             self.destination = destination
             self.requestedOffset = requestedOffset
             self.bytesWritten = requestedOffset
-            self.expectedValidator = request.value(forHTTPHeaderField: "If-Range")
+            self.expectedETag = expectedETag
+            self.expectedLastModified = expectedLastModified
             self.progress = progress
             let queue = OperationQueue()
             queue.maxConcurrentOperationCount = 1
@@ -174,12 +186,12 @@ private final class HTTPFileTransfer: NSObject, URLSessionDataDelegate, @uncheck
                 terminalError = HTTPDownloadError.invalidContentRange
                 completionHandler(.cancel); return
             }
-            if let expectedValidator,
-               !HTTPDownloadResponseValidator.matchesResumeValidator(
-                    expected: expectedValidator,
-                    etag: http.value(forHTTPHeaderField: "ETag"),
-                    lastModified: http.value(forHTTPHeaderField: "Last-Modified")
-               ) {
+            if !HTTPDownloadResponseValidator.matchesResumeValidator(
+                expectedETag: expectedETag,
+                expectedLastModified: expectedLastModified,
+                etag: http.value(forHTTPHeaderField: "ETag"),
+                lastModified: http.value(forHTTPHeaderField: "Last-Modified")
+            ) {
                 terminalError = HTTPDownloadError.validatorMismatch
                 completionHandler(.cancel); return
             }
@@ -234,7 +246,7 @@ private final class HTTPFileTransfer: NSObject, URLSessionDataDelegate, @uncheck
         let resultError = terminalError ?? HTTPDownloadErrorNormalizer.normalize(error)
         if let resultError { finish(.failure(resultError)); return }
         guard let destination else { finish(.failure(HTTPDownloadError.destinationUnavailable)); return }
-        if let expectedBytes, expectedBytes > 0, bytesWritten < expectedBytes {
+        if let expectedBytes, expectedBytes > 0, bytesWritten != expectedBytes {
             finish(.failure(HTTPDownloadError.incompleteTransfer(received: bytesWritten, expected: expectedBytes)))
             return
         }
