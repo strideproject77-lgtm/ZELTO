@@ -277,6 +277,12 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
         // A process may be relaunched after iOS has discarded or completed all
         // segment tasks. Never leave such a record stuck in "downloading".
         for saved in savedTasks where saved.status == .downloading && !ids.contains(saved.id) {
+            // This coordinator owns only tasks with its durable segment manifest.
+            // A missing manifest means the record may belong to the single-stream
+            // background session; leave it for BackgroundDownloadManager to recover.
+            let manifestURL = segmentDirectory(for: saved).appendingPathComponent("manifest.json")
+            guard FileManager.default.fileExists(atPath: manifestURL.path) else { continue }
+
             let destination = URL(fileURLWithPath: saved.destinationPath)
             let destinationSize = fileSize(destination)
             if let expected = saved.expectedBytes, expected > 0, destinationSize == expected {
@@ -312,9 +318,9 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
 
             let shouldResume = saved.status != .paused || hasDaemonRunningTask
             if shouldResume {
-                // DownloadStore recovers interrupted .downloading records as
-                // .paused at launch. URLSession's still-owned task distinguishes
-                // recovery from an intentional pause.
+                // DownloadStore leaves in-flight records unchanged until both
+                // background URLSessions have been enumerated. A live daemon
+                // task therefore remains .downloading and is resumed if suspended.
                 for (task, _) in matching where task.state == .suspended {
                     task.resume()
                 }
