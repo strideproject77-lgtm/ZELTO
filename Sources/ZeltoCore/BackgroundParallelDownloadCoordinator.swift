@@ -283,27 +283,37 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
                       metadata.taskID == id else { return nil }
                 return (item, metadata)
             }
-            if saved.status == .paused {
-                // A deliberate pause survives process relaunch; do not silently
-                // restart the user's transfer just because iOS restored its task.
+            let completed = completedSegmentIndices(for: saved)
+            var progressByIndex: [Int: Int64] = [:]
+            for (task, metadata) in matching where !completed.contains(metadata.index) {
+                let length = metadata.upperBound - metadata.lowerBound + 1
+                progressByIndex[metadata.index] = min(length, Int64(max(0, task.progress.completedUnitCount)))
+            }
+            lock.withLock { inFlightBytes[id] = progressByIndex }
+            let durable = durableByteCount(for: saved)
+            let inFlight = progressByIndex.values.reduce(Int64(0), +)
+            let hasDaemonRunningTask = matching.contains { $0.0.state == .running }
+
+            if saved.status == .paused && !hasDaemonRunningTask {
+                // URLSession preserves a deliberately suspended task across app
+                // relaunch. Restore its byte count, but keep the user's pause.
                 for (task, _) in matching where task.state == .running {
                     task.suspend()
                 }
-            } else if saved.status == .downloading {
-                let completed = completedSegmentIndices(for: saved)
-                var progressByIndex: [Int: Int64] = [:]
-                for (task, metadata) in matching where !completed.contains(metadata.index) {
-                    let length = metadata.upperBound - metadata.lowerBound + 1
-                    progressByIndex[metadata.index] = min(length, Int64(max(0, task.progress.completedUnitCount)))
-                    if task.state == .suspended { task.resume() }
-                }
-                lock.withLock { inFlightBytes[id] = progressByIndex }
-                let durable = durableByteCount(for: saved)
-                let inFlight = progressByIndex.values.reduce(Int64(0), +)
+            } else {
+                // DownloadStore recovers interrupted .downloading records as
+                // .paused at launch. If URLSession still owns a running task,
+                // restore the active state; do not confuse it with user-pause.
                 _ = try? await store.update(id: id) { value in
-                    guard value.status == .downloading else { return }
+                    if value.status == .paused && hasDaemonRunningTask { try value.start() }
+                    guard value.status == .downloading || value.status == .paused else { return }
                     value.bytesWritten = min(value.expectedBytes ?? Int64.max,
                                              max(value.bytesWritten, durable + inFlight))
+                }
+                if hasDaemonRunningTask {
+                    for (task, _) in matching where task.state == .suspended {
+                        task.resume()
+                    }
                 }
             }
             onProgress?(id)
