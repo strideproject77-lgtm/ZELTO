@@ -3,6 +3,12 @@ import Foundation
 /// Validates the final HTTP response, on-disk byte count, and common archive
 /// signatures before a background download is marked completed.
 public enum HTTPDownloadResponseValidator {
+    /// A resumed 206 response must repeat the exact validator used in If-Range.
+    /// Missing validators are unsafe because old and new representations could be mixed.
+    public static func matchesResumeValidator(expected: String, etag: String?, lastModified: String?) -> Bool {
+        etag == expected || lastModified == expected
+    }
+
     public static func failureMessage(statusCode: Int, expectedBytes: Int64?,
                                       actualBytes: Int64, fileURL: URL? = nil) -> String? {
         guard statusCode == 200 || statusCode == 206 else {
