@@ -455,6 +455,11 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
 
     private func markCompleted(taskID: UUID, destination: URL, total: Int64) async {
         _ = try? await store.update(id: taskID) { value in
+            // A user can press Pause during the tiny window between the final
+            // segment arriving and the merge finishing. At that point all bytes
+            // are already local, so finish the verified file instead of leaving
+            // a completed destination paired with a paused task.
+            if value.status == .paused { try value.start() }
             guard value.status == .downloading else { return }
             value.bytesWritten = total
             value.expectedBytes = total
