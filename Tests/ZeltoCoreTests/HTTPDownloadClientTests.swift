@@ -62,20 +62,58 @@ final class HTTPDownloadClientTests: XCTestCase {
     func testResumeResponseMustRepeatExactValidator() {
         let validator = "\"stable-v1\""
         XCTAssertTrue(HTTPDownloadResponseValidator.matchesResumeValidator(
-            expected: validator, etag: validator, lastModified: nil
+            expectedETag: validator, expectedLastModified: nil,
+            etag: validator, lastModified: nil
         ))
         XCTAssertTrue(HTTPDownloadResponseValidator.matchesResumeValidator(
-            expected: validator, etag: nil, lastModified: validator
+            expectedETag: nil, expectedLastModified: "Sun, 01 Jan 2023 00:00:00 GMT",
+            etag: nil, lastModified: "Sun, 01 Jan 2023 00:00:00 GMT"
         ))
         XCTAssertFalse(HTTPDownloadResponseValidator.matchesResumeValidator(
-            expected: validator, etag: nil, lastModified: nil
+            expectedETag: validator, expectedLastModified: nil,
+            etag: nil, lastModified: validator
         ))
         XCTAssertFalse(HTTPDownloadResponseValidator.matchesResumeValidator(
-            expected: validator, etag: "\"new-v2\"", lastModified: nil
+            expectedETag: validator, expectedLastModified: nil,
+            etag: nil, lastModified: nil
         ))
         XCTAssertFalse(HTTPDownloadResponseValidator.matchesResumeValidator(
-            expected: validator, etag: nil, lastModified: "Sun, 01 Jan 2023 00:00:00 GMT"
+            expectedETag: validator, expectedLastModified: nil,
+            etag: "\"new-v2\"", lastModified: nil
         ))
+        XCTAssertFalse(HTTPDownloadResponseValidator.matchesResumeValidator(
+            expectedETag: nil, expectedLastModified: "Sun, 01 Jan 2023 00:00:00 GMT",
+            etag: "\"same-text\"", lastModified: nil
+        ))
+    }
+
+    func testWeakETagFallsBackToLastModifiedForRangeResume() throws {
+        let client = HTTPDownloadClient()
+        let task = try DownloadTask(
+            sourceURL: URL(string: "https://example.com/archive")!,
+            destinationPath: "/tmp/archive",
+            etag: "W/\"weak-v1\"",
+            lastModified: "Sun, 01 Jan 2023 00:00:00 GMT"
+        )
+        let request = client.request(for: task, existingBytes: 512)
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Range"), "bytes=512-")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "If-Range"), "Sun, 01 Jan 2023 00:00:00 GMT")
+        XCTAssertEqual(
+            HTTPDownloadResponseValidator.resumeValidator(etag: "W/\"weak-v1\"", lastModified: "date"),
+            "date"
+        )
+    }
+
+    func testWeakETagWithoutLastModifiedCannotResume() throws {
+        let client = HTTPDownloadClient()
+        let task = try DownloadTask(
+            sourceURL: URL(string: "https://example.com/archive")!,
+            destinationPath: "/tmp/archive",
+            etag: "W/\"weak-v1\""
+        )
+        let request = client.request(for: task, existingBytes: 512)
+        XCTAssertNil(request.value(forHTTPHeaderField: "Range"))
+        XCTAssertNil(HTTPDownloadResponseValidator.resumeValidator(etag: "W/\"weak-v1\"", lastModified: nil))
     }
 
     func testRangeRequestRequiresValidator() throws {
