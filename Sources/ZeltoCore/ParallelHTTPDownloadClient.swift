@@ -350,6 +350,11 @@ private final class ParallelManifestState: @unchecked Sendable {
                 return range.index
             } catch is CancellationError {
                 throw CancellationError()
+            } catch let error as URLError where error.code == .cancelled {
+                // URLSession reports task cancellation as URLError.cancelled on
+                // some OS versions. Treat it like Swift task cancellation so
+                // pause/delete never gets mistaken for a transient network error.
+                throw CancellationError()
             } catch {
                 lastError = error
                 if attempt < 2 {
