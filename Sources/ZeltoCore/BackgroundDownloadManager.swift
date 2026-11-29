@@ -185,6 +185,7 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
             if let latest = await store.task(id: id) {
                 await syncLiveActivity(for: latest, force: true)
             }
+            await startQueuedDownloads()
             return
         }
         let tasks = await allDownloadTasks()
