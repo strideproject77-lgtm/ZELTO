@@ -267,7 +267,6 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
             return
         }
         let directory = URL(fileURLWithPath: metadata.directoryPath, isDirectory: true)
-        let part = segmentURL(metadata.index, directory: directory)
         guard let response = downloadTask.response as? HTTPURLResponse,
               response.statusCode == 206,
               let raw = response.value(forHTTPHeaderField: "Content-Range"),
