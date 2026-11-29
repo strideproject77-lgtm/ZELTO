@@ -24,6 +24,8 @@ private struct DownloadSpeedTelemetry {
 /// Keep the manager alive for the app lifetime and keep its identifier stable.
 public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     public static let defaultIdentifier = "com.ahmiidev.zelto.background-downloads"
+    /// Keep two files active at once; additional items wait without losing saved progress.
+    public static let maximumConcurrentDownloads = 2
 
     private let store: DownloadStore
     private let identifier: String
@@ -38,6 +40,8 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
     private var downloadOffsets: [UUID: Int64] = [:]
     private var lastLiveActivityUpdates: [UUID: Date] = [:]
     private var speedTelemetry: [UUID: DownloadSpeedTelemetry] = [:]
+    private var startingTaskIDs: Set<UUID> = []
+    private var isSchedulingQueuedDownloads = false
     private let updates = BackgroundStoreUpdateQueue()
 
     public init(store: DownloadStore, identifier: String = BackgroundDownloadManager.defaultIdentifier) {
@@ -55,6 +59,7 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
                 guard let self, let latest = await store.task(id: id) else { return }
                 self.recordParallelSpeedSample(id: id, bytesWritten: latest.bytesWritten)
                 await self.syncLiveActivity(for: latest)
+                if latest.status != .downloading { await self.startQueuedDownloads() }
             }
         }
     }
@@ -63,10 +68,25 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
     /// Existing URLSession resume data is preferred when available.
     @discardableResult
     public func enqueue(id: UUID) async throws -> Int {
-        // Reuse a transfer already owned by the background daemon. This avoids
-        // creating duplicate downloads when the UI is opened before relaunch
-        // reconciliation has finished.
         let existingTasks = await allDownloadTasks()
+        let runningSingleIDs = Set(existingTasks.compactMap { task -> UUID? in
+            guard task.state == .running else { return nil }
+            return Self.parseTaskDescription(task.taskDescription)?.id
+        })
+        let runningIDs = runningSingleIDs.union(await parallelDownloads.runningTaskIDs())
+
+        guard let reservation = reserveSlot(for: id, runningIDs: runningIDs) else {
+            try await moveTaskToQueue(id: id)
+            return -1
+        }
+        defer {
+            if reservation {
+                lock.withLock { startingTaskIDs.remove(id) }
+            }
+        }
+
+        // Reuse transfers already owned by the background daemon. This avoids
+        // duplicate downloads when the app is opened before relaunch reconciliation.
         if let existing = existingTasks.first(where: {
             Self.parseTaskDescription($0.taskDescription)?.id == id
         }) {
@@ -127,7 +147,7 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
             request.httpMethod = "GET"
             request.timeoutInterval = 60
             if offset > 0, let validator {
-                request.setValue("bytes=\(offset)-", forHTTPHeaderField: "Range")
+                request.setValue("bytes=\\(offset)-", forHTTPHeaderField: "Range")
                 request.setValue(validator, forHTTPHeaderField: "If-Range")
             }
             lock.withLock { downloadOffsets[id] = offset }
@@ -241,6 +261,71 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
             }
             if let current = await store.task(id: id) {
                 await syncLiveActivity(for: current, force: true)
+            }
+        }
+    }
+
+    /// Returns true when a new slot was reserved, false when this ID is already running,
+    /// and nil when the managed concurrency limit has been reached.
+    private func reserveSlot(for id: UUID, runningIDs: Set<UUID>) -> Bool? {
+        lock.withLock {
+            if runningIDs.contains(id) { return false }
+            let occupied = runningIDs.union(startingTaskIDs)
+            guard occupied.count < Self.maximumConcurrentDownloads else { return nil }
+            startingTaskIDs.insert(id)
+            return true
+        }
+    }
+
+    private func moveTaskToQueue(id: UUID) async throws {
+        _ = try await store.update(id: id) { value in
+            switch value.status {
+            case .paused:
+                try value.queue()
+            case .failed:
+                try value.retry()
+            case .downloading:
+                try value.pause()
+                try value.queue()
+            case .queued, .completed:
+                break
+            }
+        }
+    }
+
+    private func runningTaskIDs() async -> Set<UUID> {
+        let singleTasks = await allDownloadTasks()
+        let singleIDs = Set(singleTasks.compactMap { task -> UUID? in
+            guard task.state == .running else { return nil }
+            return Self.parseTaskDescription(task.taskDescription)?.id
+        })
+        return singleIDs.union(await parallelDownloads.runningTaskIDs())
+    }
+
+    /// Starts queued downloads whenever an active item completes, pauses, or is deleted.
+    private func startQueuedDownloads() async {
+        let shouldStart = lock.withLock { () -> Bool in
+            guard !isSchedulingQueuedDownloads else { return false }
+            isSchedulingQueuedDownloads = true
+            return true
+        }
+        guard shouldStart else { return }
+        defer { lock.withLock { isSchedulingQueuedDownloads = false } }
+
+        let queued = await store.allTasks().filter { $0.status == .queued }
+        for item in queued {
+            let running = await runningTaskIDs()
+            let starting = lock.withLock { startingTaskIDs }
+            if running.union(starting).count >= Self.maximumConcurrentDownloads { break }
+            do {
+                let identifier = try await enqueue(id: item.id)
+                if identifier == -1 { break }
+            } catch {
+                _ = try? await store.update(id: item.id) { value in
+                    if value.status == .queued {
+                        try value.markFailed(message: error.localizedDescription)
+                    }
+                }
             }
         }
     }
