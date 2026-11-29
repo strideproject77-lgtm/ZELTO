@@ -22,6 +22,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ahmiidev.zelto
         PRODUCT_NAME: Zelto
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
         SWIFT_VERSION: "6.0"
         TARGETED_DEVICE_FAMILY: "1,2"
         GENERATE_INFOPLIST_FILE: YES
@@ -42,10 +44,13 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ahmiidev.zelto.ZeltoLiveActivity
         PRODUCT_NAME: ZeltoLiveActivity
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
         SWIFT_VERSION: "6.0"
         TARGETED_DEVICE_FAMILY: "1,2"
-        GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_NSExtension_NSExtensionPointIdentifier: com.apple.widgetkit-extension
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: ZeltoLiveActivity/Info.plist
+        APPLICATION_EXTENSION_API_ONLY: YES
         IPHONEOS_DEPLOYMENT_TARGET: "16.1"
         SKIP_INSTALL: YES
         CODE_SIGNING_ALLOWED: NO
