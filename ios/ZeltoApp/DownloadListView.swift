@@ -248,7 +248,7 @@ struct DownloadListView: View {
         let now = Date()
         for task in updated where task.status == .downloading {
             let current = SpeedSample(bytes: task.bytesWritten, date: now)
-            var samples = speedSamples[task.id] ?? []
+            let samples = speedSamples[task.id] ?? []
 
             // After foregrounding, allow persisted/background progress to settle
             // before measuring network throughput. This prevents restored byte
