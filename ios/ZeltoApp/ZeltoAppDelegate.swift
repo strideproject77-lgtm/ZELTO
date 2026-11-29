@@ -19,7 +19,13 @@ final class ZeltoAppDelegate: NSObject, UIApplicationDelegate {
                 appropriateFor: nil,
                 create: true
             )
-            let downloads = support.appendingPathComponent("Downloads", isDirectory: true)
+            let documents = try FileManager.default.url(
+                for: .documentDirectory,
+                in: .userDomainMask,
+                appropriateFor: nil,
+                create: true
+            )
+            let downloads = documents.appendingPathComponent("Downloads", isDirectory: true)
             try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
 
             let store = try DownloadStore(
@@ -30,12 +36,52 @@ final class ZeltoAppDelegate: NSObject, UIApplicationDelegate {
             backgroundDownloads = manager
 
             Task {
+                await migrateLegacyDownloads(
+                    store: store,
+                    oldDirectory: support.appendingPathComponent("Downloads", isDirectory: true),
+                    newDirectory: downloads
+                )
                 await manager.reconcileAfterRelaunch()
             }
         } catch {
             startupError = error.localizedDescription
         }
         return true
+    }
+
+    /// Move completed/paused legacy files into the user-visible Documents folder.
+    /// Active background transfers retain their original path until their transfer ends.
+    private func migrateLegacyDownloads(
+        store: DownloadStore,
+        oldDirectory: URL,
+        newDirectory: URL
+    ) async {
+        let fileManager = FileManager.default
+        let oldRoot = oldDirectory.standardizedFileURL.path + "/"
+        for task in await store.allTasks() where task.status != .downloading {
+            let oldURL = URL(fileURLWithPath: task.destinationPath).standardizedFileURL
+            guard oldURL.path.hasPrefix(oldRoot) else { continue }
+
+            var newURL = newDirectory.appendingPathComponent(oldURL.lastPathComponent)
+            if fileManager.fileExists(atPath: oldURL.path) {
+                if fileManager.fileExists(atPath: newURL.path) {
+                    newURL = newDirectory.appendingPathComponent(
+                        "\(task.id.uuidString.lowercased())-\(oldURL.lastPathComponent)"
+                    )
+                }
+                do {
+                    try fileManager.moveItem(at: oldURL, to: newURL)
+                } catch {
+                    continue
+                }
+            } else if !fileManager.fileExists(atPath: newURL.path) {
+                continue
+            }
+
+            _ = try? await store.update(id: task.id) { value in
+                value.destinationPath = newURL.path
+            }
+        }
     }
 
     func application(
