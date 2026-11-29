@@ -296,4 +296,38 @@ final class DownloadTaskTests: XCTestCase {
         )[id], 0)
     }
 
+
+    func testStoreRecoversRealDurablePartialFileAfterProcessLoss() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let metadata = directory.appendingPathComponent("downloads.json")
+        let partial = directory.appendingPathComponent("archive.part")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let durableBytes = Data(repeating: 0x5A, count: 4 * 1024 * 1024)
+        try durableBytes.write(to: partial)
+        let task = try DownloadTask(
+            sourceURL: URL(string: "https://example.com/archive")!,
+            destinationPath: partial.path,
+            status: .downloading,
+            bytesWritten: 3 * 1024 * 1024,
+            expectedBytes: 16 * 1024 * 1024,
+            etag: "\"stable-v1\"",
+            lastModified: "Sun, 01 Jan 2023 00:00:00 GMT"
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode([task]).write(to: metadata)
+
+        // Simulate a fresh process after the background transfer daemon no longer
+        // owns the task. The partial file, not the stale progress snapshot, wins.
+        let recoveredStore = try DownloadStore(fileURL: metadata)
+        let recovered = await recoveredStore.task(id: task.id)
+        XCTAssertEqual(recovered?.status, .paused)
+        XCTAssertEqual(recovered?.bytesWritten, Int64(durableBytes.count))
+        XCTAssertEqual(recovered?.expectedBytes, 16 * 1024 * 1024)
+        XCTAssertEqual(recovered?.etag, "\"stable-v1\"")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: partial.path))
+    }
+
 }
