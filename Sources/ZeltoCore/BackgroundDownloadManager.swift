@@ -224,19 +224,24 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
             Self.parseTaskDescription($0.taskDescription)?.id
         })
         for id in activeIDs {
-            guard let latest = await store.task(id: id) else { continue }
-            if latest.status == .downloading,
-               let active = activeTasks.first(where: {
-                   Self.parseTaskDescription($0.taskDescription)?.id == id
-               }), active.state == .suspended {
-                active.resume()
-            } else if latest.status == .paused,
-                      let active = activeTasks.first(where: {
-                          Self.parseTaskDescription($0.taskDescription)?.id == id
-                      }), active.state == .running {
+            guard let latest = await store.task(id: id),
+                  let active = activeTasks.first(where: {
+                      Self.parseTaskDescription($0.taskDescription)?.id == id
+                  }) else { continue }
+            let shouldResume = latest.status != .paused || active.state == .running
+            if shouldResume {
+                if latest.status == .paused {
+                    _ = try? await store.update(id: id) { value in
+                        if value.status == .paused { try value.start() }
+                    }
+                }
+                if active.state == .suspended { active.resume() }
+            } else if active.state == .running {
                 active.suspend()
             }
-            await syncLiveActivity(for: latest, force: true)
+            if let current = await store.task(id: id) {
+                await syncLiveActivity(for: current, force: true)
+            }
         }
     }
 
