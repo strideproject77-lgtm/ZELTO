@@ -289,7 +289,7 @@ struct DownloadListView: View {
             speedSamples[task.id] = [current]
         }
 
-        let activeIDs = Set(updated.filter { $0.status == .downloading }.map(\\.id))
+        let activeIDs = Set(updated.filter { $0.status == .downloading }.map(\.id))
         liveSpeeds = liveSpeeds.filter { activeIDs.contains($0.key) }
         speedSamples = speedSamples.filter { activeIDs.contains($0.key) }
         peakSpeeds = peakSpeeds.filter { activeIDs.contains($0.key) }
