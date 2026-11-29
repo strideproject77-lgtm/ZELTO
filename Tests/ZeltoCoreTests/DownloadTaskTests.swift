@@ -241,4 +241,59 @@ final class DownloadTaskTests: XCTestCase {
         XCTAssertEqual(restored?.bytesWritten, 20)
     }
 
+
+    func testBandwidthAllocatorKeepsSingleDownloadAtAvailableSpeed() {
+        let id = UUID()
+        let allocation = DownloadBandwidthAllocator.allocations(
+            for: [id],
+            estimatedAvailableBytesPerSecond: 400_000
+        )
+        XCTAssertEqual(allocation[id], 400_000)
+    }
+
+    func testBandwidthAllocatorPreservesPerDownloadTargetWhenCapacityAllows() {
+        let ids = [UUID(), UUID()]
+        let allocation = DownloadBandwidthAllocator.allocations(
+            for: ids,
+            estimatedAvailableBytesPerSecond: 800_000,
+            perDownloadTargetBytesPerSecond: 400_000
+        )
+        XCTAssertEqual(allocation[ids[0]], 400_000)
+        XCTAssertEqual(allocation[ids[1]], 400_000)
+    }
+
+    func testBandwidthAllocatorSharesConstrainedCapacityFairly() {
+        let ids = [UUID(), UUID()]
+        let allocation = DownloadBandwidthAllocator.allocations(
+            for: ids,
+            estimatedAvailableBytesPerSecond: 600_000,
+            perDownloadTargetBytesPerSecond: 400_000
+        )
+        XCTAssertEqual(allocation[ids[0]], 300_000)
+        XCTAssertEqual(allocation[ids[1]], 300_000)
+    }
+
+    func testBandwidthAllocatorScalesTargetAcrossThreeDownloads() {
+        let ids = [UUID(), UUID(), UUID()]
+        let allocation = DownloadBandwidthAllocator.allocations(
+            for: ids,
+            estimatedAvailableBytesPerSecond: 1_200_000,
+            perDownloadTargetBytesPerSecond: 400_000
+        )
+        XCTAssertEqual(allocation.count, 3)
+        for id in ids {
+            XCTAssertEqual(allocation[id], 400_000)
+        }
+    }
+
+    func testBandwidthAllocatorHandlesNoDownloadsAndInvalidCapacity() {
+        XCTAssertTrue(DownloadBandwidthAllocator.allocations(
+            for: [], estimatedAvailableBytesPerSecond: 1_000_000
+        ).isEmpty)
+        let id = UUID()
+        XCTAssertEqual(DownloadBandwidthAllocator.allocations(
+            for: [id], estimatedAvailableBytesPerSecond: .infinity
+        )[id], 0)
+    }
+
 }
