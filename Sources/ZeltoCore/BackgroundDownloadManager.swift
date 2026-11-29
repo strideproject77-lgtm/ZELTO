@@ -174,6 +174,7 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
         if FileManager.default.fileExists(atPath: saved.destinationPath) {
             try FileManager.default.removeItem(atPath: saved.destinationPath)
         }
+        await startQueuedDownloads()
     }
 
     /// Requests a cooperative pause. iOS may provide opaque resume data; if it
@@ -194,6 +195,7 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
             if let latest = await store.task(id: id) {
                 await syncLiveActivity(for: latest, force: true)
             }
+            await startQueuedDownloads()
             return
         }
 
@@ -213,6 +215,7 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
                 }
             }
         }
+        await startQueuedDownloads()
     }
 
     /// Call from the app delegate when iOS relaunches the app for background
@@ -263,6 +266,7 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
                 await syncLiveActivity(for: current, force: true)
             }
         }
+        await startQueuedDownloads()
     }
 
     /// Returns true when a new slot was reserved, false when this ID is already running,
@@ -321,9 +325,10 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
                 let identifier = try await enqueue(id: item.id)
                 if identifier == -1 { break }
             } catch {
+                let message = error.localizedDescription
                 _ = try? await store.update(id: item.id) { value in
                     if value.status == .queued {
-                        try value.markFailed(message: error.localizedDescription)
+                        try value.markFailed(message: message)
                     }
                 }
             }
@@ -546,6 +551,7 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
                     self?.postDownloadNotification(for: latest, completed: false)
                 }
             }
+            await self?.startQueuedDownloads()
         }
     }
 
