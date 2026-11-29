@@ -71,8 +71,12 @@ public final class HTTPDownloadClient: @unchecked Sendable {
         }
 
         let transfer = HTTPFileTransfer(configuration: configuration)
-        return try await transfer.run(request: request, destination: destination,
-                                      requestedOffset: offset, progress: progress)
+        return try await withTaskCancellationHandler {
+            try await transfer.run(request: request, destination: destination,
+                                   requestedOffset: offset, progress: progress)
+        } onCancel: {
+            transfer.cancel()
+        }
     }
 
     public func request(for task: DownloadTask, existingBytes: Int64) -> URLRequest {
@@ -91,6 +95,8 @@ private final class HTTPFileTransfer: NSObject, URLSessionDataDelegate, @uncheck
     private let lock = NSLock()
     private var continuation: CheckedContinuation<HTTPDownloadResult, Error>?
     private var session: URLSession?
+    private var dataTask: URLSessionDataTask?
+    private var cancellationRequested = false
     private var fileHandle: FileHandle?
     private var destination: URL?
     private var requestedOffset: Int64 = 0
@@ -119,9 +125,21 @@ private final class HTTPFileTransfer: NSObject, URLSessionDataDelegate, @uncheck
             queue.maxConcurrentOperationCount = 1
             let session = URLSession(configuration: configuration, delegate: self, delegateQueue: queue)
             self.session = session
+            let dataTask = session.dataTask(with: request)
+            self.dataTask = dataTask
+            let shouldCancel = cancellationRequested
             lock.unlock()
-            session.dataTask(with: request).resume()
+            dataTask.resume()
+            if shouldCancel { dataTask.cancel() }
         }
+    }
+
+    func cancel() {
+        lock.lock()
+        cancellationRequested = true
+        let task = dataTask
+        lock.unlock()
+        task?.cancel()
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
@@ -224,6 +242,7 @@ private final class HTTPFileTransfer: NSObject, URLSessionDataDelegate, @uncheck
         self.continuation = nil
         let session = self.session
         self.session = nil
+        self.dataTask = nil
         lock.unlock()
         session?.finishTasksAndInvalidate()
         continuation?.resume(with: result)
