@@ -330,4 +330,64 @@ final class DownloadTaskTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: partial.path))
     }
 
+    func testBandwidthAllocatorGivesEachDownloadItsTargetWhenCapacityAllows() {
+        let first = UUID()
+        let second = UUID()
+        let allocations = DownloadBandwidthAllocator.allocations(
+            for: [first, second],
+            estimatedAvailableBytesPerSecond: 800_000,
+            perDownloadTargetBytesPerSecond: 400_000
+        )
+
+        XCTAssertEqual(allocations[first], 400_000)
+        XCTAssertEqual(allocations[second], 400_000)
+        XCTAssertEqual(allocations.values.reduce(0, +), 800_000)
+    }
+
+    func testBandwidthAllocatorSharesLimitedCapacityFairly() {
+        let ids = [UUID(), UUID()]
+        let allocations = DownloadBandwidthAllocator.allocations(
+            for: ids,
+            estimatedAvailableBytesPerSecond: 600_000,
+            perDownloadTargetBytesPerSecond: 400_000
+        )
+
+        XCTAssertEqual(allocations.count, 2)
+        for id in ids {
+            XCTAssertEqual(allocations[id], 300_000)
+        }
+    }
+
+    func testBandwidthAllocatorCapsThreeDownloadsAtTargetWhenCapacityAllows() {
+        let ids = [UUID(), UUID(), UUID()]
+        let allocations = DownloadBandwidthAllocator.allocations(
+            for: ids,
+            estimatedAvailableBytesPerSecond: 1_200_000,
+            perDownloadTargetBytesPerSecond: 400_000
+        )
+
+        XCTAssertEqual(allocations.count, 3)
+        for id in ids {
+            XCTAssertEqual(allocations[id], 400_000)
+        }
+    }
+
+    func testBandwidthAllocatorDeduplicatesIDsAndHandlesInvalidCapacity() {
+        let id = UUID()
+        let duplicate = DownloadBandwidthAllocator.allocations(
+            for: [id, id],
+            estimatedAvailableBytesPerSecond: 400_000,
+            perDownloadTargetBytesPerSecond: 400_000
+        )
+        XCTAssertEqual(duplicate.count, 1)
+        XCTAssertEqual(duplicate[id], 400_000)
+
+        let invalid = DownloadBandwidthAllocator.allocations(
+            for: [id],
+            estimatedAvailableBytesPerSecond: .infinity,
+            perDownloadTargetBytesPerSecond: 400_000
+        )
+        XCTAssertEqual(invalid[id], 0)
+    }
+
 }
