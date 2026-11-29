@@ -82,6 +82,12 @@ with zipfile.ZipFile(ipa) as archive:
     ]
     failed = [name for passed, name in checks if not passed]
     if failed:
+        print("Observed app metadata:", {
+            key: app.get(key) for key in (
+                "CFBundleIdentifier", "CFBundleDisplayName",
+                "UIFileSharingEnabled", "LSSupportsOpeningDocumentsInPlace"
+            )
+        })
         raise SystemExit("ERROR: IPA metadata validation failed: " + ", ".join(failed))
     print("IPA metadata validation passed: app + Files sharing + WidgetKit Live Activity extension.")
 PY
