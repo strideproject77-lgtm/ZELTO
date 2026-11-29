@@ -186,12 +186,19 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
     }
 
     /// IDs of downloads currently consuming background transfer slots.
-    /// Intentionally excludes suspended tasks so a paused item does not block the queue.
+    /// Suspended URLSession tasks still count when their durable record is downloading
+    /// (for example, while iOS is waiting for connectivity), but intentionally paused
+    /// and queued records do not occupy a slot.
     public func runningTaskIDs() async -> Set<UUID> {
-        Set(await allTasks().compactMap { task in
-            guard task.state == .running else { return nil }
-            return Self.metadata(from: task.taskDescription)?.taskID
-        })
+        let tasks = await allTasks()
+        var ids: Set<UUID> = []
+        for task in tasks {
+            guard let id = Self.metadata(from: task.taskDescription)?.taskID,
+                  let saved = await store.task(id: id),
+                  saved.status == .downloading else { continue }
+            ids.insert(id)
+        }
+        return ids
     }
 
     public func pause(id: UUID) async {
