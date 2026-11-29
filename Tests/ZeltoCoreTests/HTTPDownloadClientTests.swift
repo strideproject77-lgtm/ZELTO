@@ -47,6 +47,25 @@ final class HTTPDownloadClientTests: XCTestCase {
         XCTAssertTrue(HTTPDownloadResponseValidator.isValidZIPArchive(at: url))
     }
 
+    func testResumeResponseMustRepeatExactValidator() {
+        let validator = "\"stable-v1\""
+        XCTAssertTrue(HTTPDownloadResponseValidator.matchesResumeValidator(
+            expected: validator, etag: validator, lastModified: nil
+        ))
+        XCTAssertTrue(HTTPDownloadResponseValidator.matchesResumeValidator(
+            expected: validator, etag: nil, lastModified: validator
+        ))
+        XCTAssertFalse(HTTPDownloadResponseValidator.matchesResumeValidator(
+            expected: validator, etag: nil, lastModified: nil
+        ))
+        XCTAssertFalse(HTTPDownloadResponseValidator.matchesResumeValidator(
+            expected: validator, etag: "\"new-v2\"", lastModified: nil
+        ))
+        XCTAssertFalse(HTTPDownloadResponseValidator.matchesResumeValidator(
+            expected: validator, etag: nil, lastModified: "Sun, 01 Jan 2023 00:00:00 GMT"
+        ))
+    }
+
     func testRangeRequestRequiresValidator() throws {
         let client = HTTPDownloadClient()
         let resumable = try DownloadTask(sourceURL: URL(string: "https://example.com/archive")!,
