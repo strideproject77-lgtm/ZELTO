@@ -225,8 +225,8 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
         var captured: [(TaskMetadata, Data?, Int64)] = []
         for (task, metadata) in tasks {
             let observed = max(
-                Int64(max(0, task.progress.completedUnitCount)),
-                lock.withLock { inFlightBytes[id]?[metadata.index] ?? 0 },
+                max(Int64(max(0, task.progress.completedUnitCount)),
+                    lock.withLock { inFlightBytes[id]?[metadata.index] ?? 0 }),
                 max(0, task.countOfBytesReceived)
             )
             let resumeData: Data? = await withCheckedContinuation { continuation in
