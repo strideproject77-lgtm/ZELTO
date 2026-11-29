@@ -78,6 +78,7 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
                     }
                 }
             }
+            if existing.state == .suspended { existing.resume() }
             if let latest = await store.task(id: id) {
                 await syncLiveActivity(for: latest, force: true)
             }
@@ -224,15 +225,20 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
         })
         let savedTasks = await store.allTasks()
 
-        for saved in savedTasks where saved.status == .paused && activeIDs.contains(saved.id) {
-            _ = try? await store.update(id: saved.id) { value in
-                if value.status == .paused { try value.start() }
-            }
-        }
         for id in activeIDs {
-            if let latest = await store.task(id: id) {
-                await syncLiveActivity(for: latest, force: true)
+            guard let latest = await store.task(id: id) else { continue }
+            if latest.status == .downloading,
+               let active = activeTasks.first(where: {
+                   Self.parseTaskDescription($0.taskDescription)?.id == id
+               }), active.state == .suspended {
+                active.resume()
+            } else if latest.status == .paused,
+                      let active = activeTasks.first(where: {
+                          Self.parseTaskDescription($0.taskDescription)?.id == id
+                      }), active.state == .running {
+                active.suspend()
             }
+            await syncLiveActivity(for: latest, force: true)
         }
     }
 
