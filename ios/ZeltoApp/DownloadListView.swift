@@ -236,6 +236,15 @@ struct DownloadListView: View {
             }
             .disabled(isAdding || sourceURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             .opacity(isAdding || sourceURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.55 : 1)
+            HStack(spacing: 6) {
+                Image(systemName: "folder")
+                    .foregroundStyle(.cyan)
+                Text("Saved to On My iPhone › Zelto › Downloads")
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .foregroundStyle(.secondary)
+            }
+            .font(.caption2)
         }
         .padding(13)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
@@ -382,9 +391,9 @@ struct DownloadListView: View {
                 return
             }
 
-            let support = try FileManager.default.url(for: .applicationSupportDirectory,
-                                                      in: .userDomainMask, appropriateFor: nil, create: true)
-            let folder = support.appendingPathComponent("Downloads", isDirectory: true)
+            let documents = try FileManager.default.url(for: .documentDirectory,
+                                                        in: .userDomainMask, appropriateFor: nil, create: true)
+            let folder = documents.appendingPathComponent("Downloads", isDirectory: true)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let id = UUID()
             let name = url.lastPathComponent.isEmpty ? "download" : url.lastPathComponent
