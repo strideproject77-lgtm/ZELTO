@@ -6,6 +6,8 @@ struct DownloadListView: View {
     let appDelegate: ZeltoAppDelegate
 
     @Environment(\.scenePhase) private var scenePhase
+    @FocusState private var isURLFocused: Bool
+    @State private var speedWarmupUntil: Date?
     @State private var tasks: [DownloadTask] = []
     @State private var sourceURL = ""
     @State private var errorMessage: String?
@@ -25,6 +27,7 @@ struct DownloadListView: View {
 
     private var activeCount: Int { tasks.filter { $0.status == .downloading }.count }
     private var completedCount: Int { tasks.filter { $0.status == .completed }.count }
+    private var queuedCount: Int { tasks.filter { $0.status == .queued }.count }
     private var totalBytes: Int64 { tasks.reduce(0) { $0 + $1.bytesWritten } }
 
     var body: some View {
@@ -45,7 +48,7 @@ struct DownloadListView: View {
                                    message: startupError)
                 } else {
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 22) {
+                        VStack(alignment: .leading, spacing: 16) {
                             header
                             overview
                             if tasks.isEmpty {
@@ -82,25 +85,39 @@ struct DownloadListView: View {
                                     }
                                 }
                             }
-                            addDownloadPanel
                         }
-                        .padding(.horizontal, 18)
-                        .padding(.top, 12)
-                        .padding(.bottom, 30)
+                        .padding(.horizontal, 14)
+                        .padding(.top, 8)
+                        .padding(.bottom, 18)
                     }
                     .scrollIndicators(.hidden)
+                    .scrollDismissesKeyboard(.interactively)
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        addDownloadPanel
+                            .padding(.horizontal, 12)
+                            .padding(.top, 8)
+                            .padding(.bottom, 6)
+                            .background(.ultraThinMaterial)
+                    }
                 }
             }
             .toolbar(.hidden, for: .navigationBar)
+            .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") { isURLFocused = false }
+                }
+            }
             .task {
                 await reloadTasks()
                 while !Task.isCancelled {
-                    try? await Task.sleep(for: .milliseconds(250))
+                    try? await Task.sleep(for: .seconds(1))
                     await reloadTasks()
                 }
             }
             .onChange(of: scenePhase) { phase in
                 if phase == .active {
+                    resetSpeedSamplingAfterForeground()
                     Task { await reloadTasks() }
                 }
             }
@@ -132,14 +149,14 @@ struct DownloadListView: View {
                 RoundedRectangle(cornerRadius: 17, style: .continuous)
                     .fill(LinearGradient(colors: [.cyan, .blue, .purple],
                                          startPoint: .topLeading, endPoint: .bottomTrailing))
-                    .frame(width: 54, height: 54)
+                    .frame(width: 46, height: 46)
                 Image(systemName: "arrow.down.circle.fill")
-                    .font(.system(size: 29, weight: .semibold))
+                    .font(.system(size: 25, weight: .semibold))
                     .foregroundStyle(.white)
             }
             VStack(alignment: .leading, spacing: 3) {
                 Text("ZELTO")
-                    .font(.system(size: 25, weight: .black, design: .rounded))
+                    .font(.system(size: 23, weight: .black, design: .rounded))
                     .tracking(2.2)
                 Text("DOWNLOAD MANAGER")
                     .font(.caption2.weight(.semibold))
@@ -163,9 +180,8 @@ struct DownloadListView: View {
     private var overview: some View {
         HStack(spacing: 10) {
             OverviewTile(title: "ACTIVE", value: "\(activeCount)", symbol: "arrow.down.circle.fill", tint: .cyan)
+            OverviewTile(title: "QUEUED", value: "\(queuedCount)", symbol: "clock.fill", tint: .orange)
             OverviewTile(title: "COMPLETED", value: "\(completedCount)", symbol: "checkmark.circle.fill", tint: .green)
-            OverviewTile(title: "TRANSFERRED", value: ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file),
-                         symbol: "externaldrive.fill", tint: .purple)
         }
     }
 
@@ -186,9 +202,15 @@ struct DownloadListView: View {
                 Image(systemName: "globe")
                     .foregroundStyle(.secondary)
                 TextField("Paste direct file URL", text: $sourceURL)
+                    .focused($isURLFocused)
                     .textInputAutocapitalization(.never)
                     .keyboardType(.URL)
                     .autocorrectionDisabled()
+                    .submitLabel(.go)
+                    .onSubmit {
+                        isURLFocused = false
+                        Task { await addDownload() }
+                    }
                     .font(.subheadline)
             }
             .padding(.horizontal, 14)
@@ -217,8 +239,8 @@ struct DownloadListView: View {
             .disabled(isAdding || sourceURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             .opacity(isAdding || sourceURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.55 : 1)
         }
-        .padding(16)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .padding(13)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 22).stroke(.white.opacity(0.09), lineWidth: 1))
     }
 
@@ -227,47 +249,66 @@ struct DownloadListView: View {
         let updated = await appDelegate.downloadStore?.allTasks() ?? []
         let now = Date()
         for task in updated where task.status == .downloading {
+            let current = SpeedSample(bytes: task.bytesWritten, date: now)
             var samples = speedSamples[task.id] ?? []
-            let previous = samples.last
-            if let previous, task.bytesWritten > previous.bytes {
-                lastByteProgressAt[task.id] = now
-            } else if lastByteProgressAt[task.id] == nil {
-                lastByteProgressAt[task.id] = now
-            }
-            samples.append(SpeedSample(bytes: task.bytesWritten, date: now))
-            samples = samples.filter { now.timeIntervalSince($0.date) <= 3.0 }
 
-            // Use a rolling measurement window; ignore short zero-byte gaps
-            // between URLSession callbacks, but settle to zero when truly idle.
-            if let baseline = samples.first(where: { now.timeIntervalSince($0.date) >= 1.0 }) {
-                let elapsed = now.timeIntervalSince(baseline.date)
-                if elapsed > 0 {
-                    let delta = max(0, task.bytesWritten - baseline.bytes)
-                    let measured = Double(delta) / elapsed
-                    if measured > 0 {
-                        let previousSpeed = liveSpeeds[task.id] ?? measured
-                        liveSpeeds[task.id] = previousSpeed == 0
-                            ? measured
-                            : previousSpeed * 0.35 + measured * 0.65
-                        peakSpeeds[task.id] = max(peakSpeeds[task.id] ?? 0, measured)
-                    } else if now.timeIntervalSince(lastByteProgressAt[task.id] ?? now) >= 1.5 {
-                        liveSpeeds[task.id] = 0
-                    }
-                    var history = speedHistory[task.id] ?? []
-                    history.append(measured)
-                    speedHistory[task.id] = Array(history.suffix(24))
-                    samples = samples.filter { $0.date > baseline.date }
-                }
+            // After foregrounding, allow persisted/background progress to settle
+            // before measuring network throughput. This prevents restored byte
+            // counts from being reported as a momentary speed spike.
+            if let warmupUntil = speedWarmupUntil, now < warmupUntil {
+                speedSamples[task.id] = [current]
+                liveSpeeds[task.id] = 0
+                continue
             }
-            speedSamples[task.id] = samples
+
+            guard let baseline = samples.last else {
+                speedSamples[task.id] = [current]
+                liveSpeeds[task.id] = 0
+                continue
+            }
+
+            let elapsed = now.timeIntervalSince(baseline.date)
+            guard elapsed >= 0.8 else { continue }
+            guard elapsed <= 2.5, task.bytesWritten >= baseline.bytes else {
+                speedSamples[task.id] = [current]
+                liveSpeeds[task.id] = 0
+                continue
+            }
+
+            let measured = Double(task.bytesWritten - baseline.bytes) / elapsed
+            if measured > 0 {
+                let previousSpeed = liveSpeeds[task.id] ?? 0
+                liveSpeeds[task.id] = previousSpeed == 0
+                    ? measured
+                    : previousSpeed * 0.55 + measured * 0.45
+                peakSpeeds[task.id] = max(peakSpeeds[task.id] ?? 0, measured)
+            } else {
+                liveSpeeds[task.id] = 0
+            }
+            var history = speedHistory[task.id] ?? []
+            history.append(measured)
+            speedHistory[task.id] = Array(history.suffix(30))
+            speedSamples[task.id] = [current]
         }
-        let activeIDs = Set(updated.filter { $0.status == .downloading }.map(\.id))
+
+        let activeIDs = Set(updated.filter { $0.status == .downloading }.map(\\.id))
         liveSpeeds = liveSpeeds.filter { activeIDs.contains($0.key) }
         speedSamples = speedSamples.filter { activeIDs.contains($0.key) }
         peakSpeeds = peakSpeeds.filter { activeIDs.contains($0.key) }
         speedHistory = speedHistory.filter { activeIDs.contains($0.key) }
-        lastByteProgressAt = lastByteProgressAt.filter { activeIDs.contains($0.key) }
         tasks = updated
+    }
+
+    @MainActor
+    private func resetSpeedSamplingAfterForeground() {
+        let now = Date()
+        speedWarmupUntil = now.addingTimeInterval(2.5)
+        for task in tasks where task.status == .downloading {
+            speedSamples[task.id] = [SpeedSample(bytes: task.bytesWritten, date: now)]
+            liveSpeeds[task.id] = 0
+            peakSpeeds[task.id] = 0
+            speedHistory[task.id] = []
+        }
     }
 
     private func averageSpeed(for id: UUID) -> Double {
@@ -636,7 +677,7 @@ private struct EmptyStateView: View {
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(32)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(24)
+        .frame(maxWidth: .infinity)
     }
 }
