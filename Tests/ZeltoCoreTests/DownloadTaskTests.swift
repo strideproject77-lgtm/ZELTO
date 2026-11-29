@@ -68,6 +68,36 @@ final class DownloadTaskTests: XCTestCase {
         XCTAssertEqual(saved?.resumeData, Data([9, 8, 7]))
     }
 
+    func testStoreRestoresExplicitPauseProgressWithoutResumeData() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let metadata = directory.appendingPathComponent("downloads.json")
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let task = try DownloadTask(
+            sourceURL: URL(string: "https://example.com/large-file.bin")!,
+            destinationPath: directory.appendingPathComponent("large-file.bin").path
+        )
+        let store = try DownloadStore(fileURL: metadata)
+        try await store.insert(task)
+        _ = try await store.update(id: task.id) { value in
+            try value.start()
+            try value.recordProgress(bytesWritten: 4_194_304, expectedBytes: 16_777_216,
+                                     etag: "\"stable-validator\"")
+            // A background URLSession task can be suspended without producing
+            // opaque resumeData. Its durable task record must still retain the
+            // confirmed progress and explicit paused state across store reload.
+            try value.pause()
+        }
+
+        let relaunchedStore = try DownloadStore(fileURL: metadata, recoverInterruptedDownloads: false)
+        let restored = await relaunchedStore.task(id: task.id)
+        XCTAssertEqual(restored?.status, .paused)
+        XCTAssertEqual(restored?.bytesWritten, 4_194_304)
+        XCTAssertEqual(restored?.expectedBytes, 16_777_216)
+        XCTAssertEqual(restored?.etag, "\"stable-validator\"")
+        XCTAssertNil(restored?.resumeData)
+    }
+
     func testStoreCanDeferRecoveryUntilBackgroundSessionRestoration() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let metadata = directory.appendingPathComponent("downloads.json")
