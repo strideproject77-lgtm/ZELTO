@@ -15,6 +15,7 @@ struct DownloadListView: View {
     @State private var storageReady = false
     @State private var selectedFilter = "All"
     @State private var showDeleteConfirmation = false
+    @State private var showAddSheet = false
     @State private var pendingDeleteID: UUID?
     @State private var speedSamples: [UUID: [SpeedSample]] = [:]
     @State private var liveSpeeds: [UUID: Double] = [:]
@@ -29,6 +30,7 @@ struct DownloadListView: View {
     private var activeCount: Int { tasks.filter { $0.status == .downloading }.count }
     private var completedCount: Int { tasks.filter { $0.status == .completed }.count }
     private var queuedCount: Int { tasks.filter { $0.status == .queued }.count }
+    private var totalLiveSpeed: Double { liveSpeeds.values.reduce(0, +) }
     private var visibleTasks: [DownloadTask] {
         switch selectedFilter {
         case "Active": return tasks.filter { $0.status == .downloading || $0.status == .queued }
@@ -42,62 +44,37 @@ struct DownloadListView: View {
             ZStack {
                 Color(uiColor: .systemGroupedBackground).ignoresSafeArea()
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 20) {
-                        header
-                        storageCard
-                        overview
-                        addDownloadPanel
-
-                        if tasks.isEmpty {
-                            EmptyStateView(title: "Your downloads will appear here",
-                                           systemImage: "arrow.down.document",
-                                           message: "Paste a direct HTTP or HTTPS link to start your first download.")
-                                .padding(.top, 18)
+                    VStack(alignment: .leading, spacing: 18) {
+                        topBar
+                        transferHero
+                        quickStats
+                        downloadsHeader
+                        if visibleTasks.isEmpty {
+                            emptyState
                         } else {
-                            VStack(alignment: .leading, spacing: 12) {
-                                HStack {
-                                    Text("Downloads")
-                                        .font(.title3.weight(.bold))
-                                    Spacer()
-                                    Text("\(tasks.count) total")
-                                        .font(.caption.weight(.medium))
-                                        .foregroundStyle(.secondary)
-                                }
-                                Picker("Filter downloads", selection: $selectedFilter) {
-                                    Text("All").tag("All")
-                                    Text("Active").tag("Active")
-                                    Text("Finished").tag("Finished")
-                                }
-                                .pickerStyle(.segmented)
-
-                                if visibleTasks.isEmpty {
-                                    EmptyStateView(title: "Nothing here yet",
-                                                   systemImage: "tray",
-                                                   message: "There are no downloads in this filter.")
-                                        .padding(.top, 18)
-                                } else {
-                                    ForEach(visibleTasks) { task in
-                                        DownloadCard(
-                                            task: task,
-                                            speed: liveSpeeds[task.id] ?? 0,
-                                            peakSpeed: peakSpeeds[task.id] ?? 0,
-                                            averageSpeed: averageSpeed(for: task.id),
-                                            speedHistory: speedHistory[task.id] ?? [],
-                                            onPause: { Task { await pauseDownload(task.id) } },
-                                            onResume: { Task { await resumeDownload(task.id) } },
-                                            onDelete: {
-                                                pendingDeleteID = task.id
-                                                showDeleteConfirmation = true
-                                            }
-                                        )
-                                    }
+                            LazyVStack(spacing: 11) {
+                                ForEach(visibleTasks) { task in
+                                    DownloadCard(
+                                        task: task,
+                                        speed: liveSpeeds[task.id] ?? 0,
+                                        peakSpeed: peakSpeeds[task.id] ?? 0,
+                                        averageSpeed: averageSpeed(for: task.id),
+                                        speedHistory: speedHistory[task.id] ?? [],
+                                        onPause: { Task { await pauseDownload(task.id) } },
+                                        onResume: { Task { await resumeDownload(task.id) } },
+                                        onDelete: {
+                                            pendingDeleteID = task.id
+                                            showDeleteConfirmation = true
+                                        }
+                                    )
                                 }
                             }
                         }
+                        storageFooter
                     }
                     .padding(.horizontal, 16)
-                    .padding(.top, 18)
-                    .padding(.bottom, 28)
+                    .padding(.top, 5)
+                    .padding(.bottom, 18)
                 }
                 .scrollIndicators(.hidden)
                 .scrollDismissesKeyboard(.interactively)
@@ -109,6 +86,7 @@ struct DownloadListView: View {
                     Button("Done") { isURLFocused = false }
                 }
             }
+            .sheet(isPresented: $showAddSheet) { addDownloadSheet }
             .task {
                 do {
                     _ = try appDelegate.ensureDownloadsDirectory()
@@ -157,14 +135,23 @@ struct DownloadListView: View {
         }
     }
 
-    private var header: some View {
-        HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 5) {
-                Text("Zelto")
-                    .font(.system(size: 32, weight: .bold, design: .rounded))
-                    .foregroundStyle(.primary)
-                Text("A smarter place for every download")
-                    .font(.subheadline)
+    private var topBar: some View {
+        HStack(spacing: 11) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(LinearGradient(colors: [Color.cyan, Color.blue], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .frame(width: 43, height: 43)
+                Image(systemName: "arrow.down.to.line")
+                    .font(.system(size: 19, weight: .black))
+                    .foregroundStyle(.white)
+            }
+            VStack(alignment: .leading, spacing: 1) {
+                Text("ZELTO")
+                    .font(.system(size: 21, weight: .black, design: .rounded))
+                    .tracking(1.4)
+                Text("DOWNLOAD MANAGER")
+                    .font(.system(size: 9, weight: .bold))
+                    .tracking(1.7)
                     .foregroundStyle(.secondary)
             }
             Spacer()
@@ -172,98 +159,270 @@ struct DownloadListView: View {
                 Task { await reloadTasks() }
             } label: {
                 Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(.primary)
-                    .frame(width: 44, height: 44)
-                    .background(.background, in: Circle())
-                    .overlay(Circle().stroke(.quaternary, lineWidth: 1))
+                    .frame(width: 40, height: 40)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: Circle())
             }
             .accessibilityLabel("Refresh downloads")
+            Button { showAddSheet = true } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 43, height: 43)
+                    .background(LinearGradient(colors: [Color.cyan, Color.blue], startPoint: .topLeading, endPoint: .bottomTrailing), in: Circle())
+                    .shadow(color: .cyan.opacity(0.22), radius: 9, y: 4)
+            }
+            .accessibilityLabel("Add download")
+        }
+        .padding(.top, 2)
+    }
+
+    private var transferHero: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Label("LIVE TRANSFER", systemImage: "waveform.path")
+                    .font(.system(size: 10, weight: .bold))
+                    .tracking(1.2)
+                    .foregroundStyle(.white.opacity(0.78))
+                Spacer()
+                HStack(spacing: 5) {
+                    Circle().fill(activeCount > 0 ? Color.green : Color.white.opacity(0.5)).frame(width: 6, height: 6)
+                    Text(activeCount > 0 ? "RUNNING" : "STANDBY")
+                        .font(.system(size: 9, weight: .bold))
+                        .tracking(0.8)
+                }
+                .foregroundStyle(.white.opacity(0.9))
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .background(.white.opacity(0.12), in: Capsule())
+            }
+            HStack(alignment: .lastTextBaseline, spacing: 7) {
+                Text(speedString(totalLiveSpeed))
+                    .font(.system(size: 37, weight: .bold, design: .rounded).monospacedDigit())
+                    .minimumScaleFactor(0.65)
+                    .lineLimit(1)
+                    .contentTransition(.numericText())
+                Text("/ sec")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.72))
+            }
+            HStack(spacing: 0) {
+                heroMetric(title: "ACTIVE", value: "\(activeCount)")
+                Spacer()
+                heroMetric(title: "IN QUEUE", value: "\(queuedCount)")
+                Spacer()
+                heroMetric(title: "COMPLETED", value: "\(completedCount)")
+            }
+            HStack(spacing: 5) {
+                Image(systemName: "bolt.fill")
+                Text("Smart connection management")
+            }
+            .font(.system(size: 10, weight: .medium))
+            .foregroundStyle(.white.opacity(0.72))
+        }
+        .foregroundStyle(.white)
+        .padding(18)
+        .background {
+            ZStack(alignment: .topTrailing) {
+                RoundedRectangle(cornerRadius: 25, style: .continuous)
+                    .fill(LinearGradient(colors: [Color(red: 0.04, green: 0.27, blue: 0.43), Color(red: 0.08, green: 0.20, blue: 0.42), Color(red: 0.13, green: 0.13, blue: 0.31)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                Circle()
+                    .fill(.cyan.opacity(0.15))
+                    .frame(width: 170, height: 170)
+                    .blur(radius: 2)
+                    .offset(x: 55, y: -85)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 25, style: .continuous))
+        }
+        .overlay(RoundedRectangle(cornerRadius: 25, style: .continuous).stroke(.white.opacity(0.1), lineWidth: 1))
+    }
+
+    private func heroMetric(title: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(value).font(.system(size: 17, weight: .bold, design: .rounded).monospacedDigit())
+            Text(title).font(.system(size: 8, weight: .bold)).tracking(1.1).foregroundStyle(.white.opacity(0.62))
         }
     }
 
-    private var storageCard: some View {
-        HStack(spacing: 12) {
-            Image(systemName: storageReady ? "folder.fill" : "folder.badge.questionmark")
-                .font(.system(size: 21, weight: .semibold))
-                .foregroundStyle(storageReady ? Color.green : Color.orange)
-                .frame(width: 44, height: 44)
-                .background((storageReady ? Color.green : Color.orange).opacity(0.12),
-                            in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Files app location")
-                    .font(.subheadline.weight(.semibold))
-                Text(storageReady ? "On My iPhone  ›  Zelto  ›  Downloads" : "Downloads folder unavailable")
-                    .font(.caption)
+    private var quickStats: some View {
+        HStack(spacing: 10) {
+            statTile(symbol: "arrow.down.circle.fill", title: "Downloads", value: "\(tasks.count)", tint: .cyan)
+            statTile(symbol: "checkmark.seal.fill", title: "Finished", value: "\(completedCount)", tint: .green)
+            statTile(symbol: "externaldrive.fill", title: "Storage", value: storageReady ? "Ready" : "Check", tint: storageReady ? .green : .orange)
+        }
+    }
+
+    private func statTile(symbol: String, title: String, value: String, tint: Color) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: symbol)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(tint)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(value).font(.system(size: 14, weight: .bold, design: .rounded).monospacedDigit())
+                Text(title).font(.system(size: 9, weight: .medium)).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+    }
+
+    private var downloadsHeader: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Your downloads")
+                        .font(.system(size: 21, weight: .bold, design: .rounded))
+                    Text("\(tasks.count) files · updated automatically")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button { showAddSheet = true } label: {
+                    Label("Add URL", systemImage: "plus")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(Color.cyan)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 8)
+                        .background(Color.cyan.opacity(0.12), in: Capsule())
+                }
+            }
+            HStack(spacing: 6) {
+                ForEach(["All", "Active", "Finished"], id: \.self) { filter in
+                    Button { selectedFilter = filter } label: {
+                        Text(filter)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(selectedFilter == filter ? .white : .secondary)
+                            .padding(.horizontal, 15)
+                            .padding(.vertical, 8)
+                            .background {
+                                if selectedFilter == filter {
+                                    Capsule().fill(Color.primary)
+                                } else {
+                                    Capsule().fill(Color(uiColor: .secondarySystemGroupedBackground))
+                                }
+                            }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 12) {
+            ZStack {
+                Circle().fill(Color.cyan.opacity(0.10)).frame(width: 84, height: 84)
+                Image(systemName: selectedFilter == "All" ? "arrow.down.doc" : "tray")
+                    .font(.system(size: 31, weight: .light))
+                    .foregroundStyle(.cyan)
+            }
+            Text(selectedFilter == "All" ? "Nothing downloading yet" : "No downloads in this view")
+                .font(.system(size: 17, weight: .bold, design: .rounded))
+            Text(selectedFilter == "All"
+                 ? "Add a direct file link and Zelto will manage the transfer and save it to Files."
+                 : "Try another filter to see your downloads.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 16)
+            if selectedFilter == "All" {
+                Button { showAddSheet = true } label: {
+                    Label("Start your first download", systemImage: "plus")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 17)
+                        .padding(.vertical, 11)
+                        .background(Color.cyan, in: Capsule())
+                }
+                .padding(.top, 3)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 28)
+        .padding(.horizontal, 18)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+    }
+
+    private var storageFooter: some View {
+        HStack(spacing: 9) {
+            Image(systemName: storageReady ? "folder.badge.checkmark" : "folder.badge.questionmark")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(storageReady ? .green : .orange)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Saved on this iPhone")
+                    .font(.system(size: 11, weight: .semibold))
+                Text("Files  ›  On My iPhone  ›  Zelto  ›  Downloads")
+                    .font(.system(size: 9, weight: .medium))
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
             }
             Spacer()
-            Image(systemName: storageReady ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-                .foregroundStyle(storageReady ? Color.green : Color.orange)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(.tertiary)
         }
-        .padding(14)
-        .background(.background, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 18).stroke(.quaternary, lineWidth: 1))
+        .padding(.horizontal, 13)
+        .padding(.vertical, 11)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .padding(.top, 2)
     }
 
-    private var overview: some View {
-        HStack(spacing: 10) {
-            OverviewTile(title: "ACTIVE", value: "\(activeCount)", symbol: "arrow.down.circle.fill", tint: .cyan)
-            OverviewTile(title: "QUEUED", value: "\(queuedCount)", symbol: "clock.fill", tint: .orange)
-            OverviewTile(title: "DONE", value: "\(completedCount)", symbol: "checkmark.circle.fill", tint: .green)
-        }
-    }
-
-    private var addDownloadPanel: some View {
-        VStack(alignment: .leading, spacing: 13) {
-            HStack {
-                Text("New download")
-                    .font(.headline)
-                Spacer()
-                Label("HTTP / HTTPS", systemImage: "link")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-            }
-            HStack(spacing: 10) {
-                Image(systemName: "globe")
-                    .foregroundStyle(.secondary)
-                TextField("Paste a direct file URL", text: $sourceURL)
-                    .focused($isURLFocused)
-                    .textInputAutocapitalization(.never)
-                    .keyboardType(.URL)
-                    .autocorrectionDisabled()
-                    .submitLabel(.go)
-                    .onSubmit {
-                        isURLFocused = false
-                        Task { await addDownload() }
-                    }
-                    .font(.subheadline)
-            }
-            .padding(.horizontal, 14)
-            .frame(minHeight: 52)
-            .background(Color(uiColor: .secondarySystemGroupedBackground),
-                        in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-            Button {
-                Task { await addDownload() }
-            } label: {
-                HStack(spacing: 9) {
-                    if isAdding { ProgressView().tint(.white) }
-                    else { Image(systemName: "arrow.down.to.line") }
-                    Text(isAdding ? "Adding…" : "Start download")
-                        .font(.subheadline.weight(.semibold))
+    private var addDownloadSheet: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 7) {
+                    Text("Add a download")
+                        .font(.system(size: 25, weight: .bold, design: .rounded))
+                    Text("Paste a direct HTTP or HTTPS link. Your download will be saved in the Zelto folder in Files.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
                 }
-                .frame(maxWidth: .infinity)
-                .frame(height: 50)
-                .foregroundStyle(.white)
-                .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                HStack(spacing: 10) {
+                    Image(systemName: "link").foregroundStyle(.cyan)
+                    TextField("https://example.com/file.zip", text: $sourceURL)
+                        .focused($isURLFocused)
+                        .textInputAutocapitalization(.never)
+                        .keyboardType(.URL)
+                        .autocorrectionDisabled()
+                        .submitLabel(.go)
+                        .onSubmit { isURLFocused = false; Task { await addDownload() } }
+                }
+                .padding(15)
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                Button { Task { await addDownload() } } label: {
+                    HStack(spacing: 9) {
+                        if isAdding { ProgressView().tint(.white) }
+                        else { Image(systemName: "arrow.down.to.line") }
+                        Text(isAdding ? "Preparing download…" : "Start download")
+                    }
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 52)
+                    .background(Color.cyan, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                }
+                .disabled(isAdding || sourceURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .opacity(isAdding || sourceURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.55 : 1)
+                Spacer()
             }
-            .disabled(isAdding || sourceURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            .opacity(isAdding || sourceURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.55 : 1)
+            .padding(20)
+            .background(Color(uiColor: .systemGroupedBackground))
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Cancel") { showAddSheet = false; isURLFocused = false }
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") { isURLFocused = false }
+                }
+            }
         }
-        .padding(16)
-        .background(.background, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 20).stroke(.quaternary, lineWidth: 1))
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 
     @MainActor
@@ -273,22 +432,16 @@ struct DownloadListView: View {
         for task in updated where task.status == .downloading {
             let current = SpeedSample(bytes: task.bytesWritten, date: now)
             let samples = speedSamples[task.id] ?? []
-
-            // After foregrounding, allow persisted/background progress to settle
-            // before measuring network throughput. This prevents restored byte
-            // counts from being reported as a momentary speed spike.
             if let warmupUntil = speedWarmupUntil, now < warmupUntil {
                 speedSamples[task.id] = [current]
                 liveSpeeds[task.id] = 0
                 continue
             }
-
             guard let baseline = samples.last else {
                 speedSamples[task.id] = [current]
                 liveSpeeds[task.id] = 0
                 continue
             }
-
             let elapsed = now.timeIntervalSince(baseline.date)
             guard elapsed >= 0.8 else { continue }
             guard elapsed <= 2.5, task.bytesWritten >= baseline.bytes else {
@@ -296,13 +449,10 @@ struct DownloadListView: View {
                 liveSpeeds[task.id] = 0
                 continue
             }
-
             let measured = Double(task.bytesWritten - baseline.bytes) / elapsed
             if measured > 0 {
                 let previousSpeed = liveSpeeds[task.id] ?? 0
-                liveSpeeds[task.id] = previousSpeed == 0
-                    ? measured
-                    : previousSpeed * 0.55 + measured * 0.45
+                liveSpeeds[task.id] = previousSpeed == 0 ? measured : previousSpeed * 0.55 + measured * 0.45
                 peakSpeeds[task.id] = max(peakSpeeds[task.id] ?? 0, measured)
             } else {
                 liveSpeeds[task.id] = 0
@@ -312,7 +462,6 @@ struct DownloadListView: View {
             speedHistory[task.id] = Array(history.suffix(30))
             speedSamples[task.id] = [current]
         }
-
         let activeIDs = Set(updated.filter { $0.status == .downloading }.map(\.id))
         liveSpeeds = liveSpeeds.filter { activeIDs.contains($0.key) }
         speedSamples = speedSamples.filter { activeIDs.contains($0.key) }
@@ -337,6 +486,15 @@ struct DownloadListView: View {
         let samples = speedHistory[id] ?? []
         guard !samples.isEmpty else { return 0 }
         return samples.reduce(0, +) / Double(samples.count)
+    }
+
+    private func speedString(_ bytesPerSecond: Double) -> String {
+        let value = max(0, bytesPerSecond)
+        let units = ["B", "KB", "MB", "GB"]
+        var scaled = value
+        var index = 0
+        while scaled >= 1024 && index < units.count - 1 { scaled /= 1024; index += 1 }
+        return String(format: scaled >= 100 ? "%.0f %@" : (scaled >= 10 ? "%.1f %@" : "%.2f %@"), scaled, units[index])
     }
 
     @MainActor
@@ -388,24 +546,20 @@ struct DownloadListView: View {
                   ["http", "https"].contains(scheme), url.host != nil else {
                 throw DownloadTaskError.invalidSourceURL
             }
-            // If a previous partial transfer expired, inspect the replacement
-            // URL and reuse its saved bytes only when size plus a stable validator
-            // prove that it is the same representation.
             let savedTasks = await store.allTasks()
             if let identity = try? await DownloadLinkInspector.inspect(url),
                let candidate = savedTasks.first(where: {
-                   ($0.status == .paused || $0.status == .failed) &&
-                   identity.safelyMatches($0)
+                   ($0.status == .paused || $0.status == .failed) && identity.safelyMatches($0)
                }) {
                 _ = try await store.update(id: candidate.id) { value in
                     try value.replaceExpiredLink(with: url, identity: identity)
                 }
                 _ = try await manager.enqueue(id: candidate.id)
                 sourceURL = ""
+                showAddSheet = false
                 await reloadTasks()
                 return
             }
-
             let folder = try appDelegate.ensureDownloadsDirectory()
             let id = UUID()
             let name = url.lastPathComponent.isEmpty ? "download" : url.lastPathComponent
@@ -414,6 +568,7 @@ struct DownloadListView: View {
             try await store.insert(task)
             _ = try await manager.enqueue(id: id)
             sourceURL = ""
+            showAddSheet = false
             await reloadTasks()
         } catch {
             errorMessage = error.localizedDescription
@@ -437,270 +592,157 @@ private struct DownloadCard: View {
         return name.isEmpty ? (task.sourceURL.host ?? "Download") : name
     }
     private var isActive: Bool { task.status == .downloading }
-    private var remaining: String {
-        guard let expected = task.expectedBytes, expected > task.bytesWritten, speed > 0 else {
-            return "Calculating…"
-        }
-        return Self.duration(Int(ceil(Double(expected - task.bytesWritten) / speed)))
-    }
     private var statusColor: Color {
         switch task.status {
         case .downloading: return .cyan
         case .completed: return .green
-        case .paused: return .orange
+        case .paused, .queued: return .orange
         case .failed: return .red
-        case .queued: return .secondary
         }
     }
     private var statusTitle: String {
         switch task.status {
-        case .downloading: return "DOWNLOADING"
-        case .completed: return "COMPLETED"
-        case .paused: return "PAUSED"
-        case .failed: return "FAILED"
-        case .queued: return "QUEUED"
+        case .downloading: return "Downloading"
+        case .completed: return "Completed"
+        case .paused: return "Paused"
+        case .failed: return "Failed"
+        case .queued: return "Queued"
         }
+    }
+    private var remaining: String {
+        guard let expected = task.expectedBytes, expected > task.bytesWritten, speed > 0 else { return "—" }
+        let seconds = Int(ceil(Double(expected - task.bytesWritten) / speed))
+        if seconds >= 3600 { return "\(seconds / 3600)h \((seconds % 3600) / 60)m" }
+        if seconds >= 60 { return "\(seconds / 60)m \(seconds % 60)s" }
+        return "\(seconds)s"
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .top, spacing: 12) {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 11) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 13)
-                        .fill(statusColor.opacity(0.15))
-                        .frame(width: 45, height: 45)
-                    Image(systemName: task.status == .completed ? "doc.zipper" :
-                            (task.sourceURL.pathExtension.lowercased() == "zip" ? "archivebox.fill" : "doc.fill"))
-                        .font(.system(size: 19, weight: .semibold))
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .fill(statusColor.opacity(0.13))
+                        .frame(width: 43, height: 43)
+                    Image(systemName: fileSymbol)
+                        .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(statusColor)
                 }
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(fileName)
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(fileName).font(.system(size: 13, weight: .bold)).lineLimit(1)
                     Text(task.sourceURL.host ?? task.sourceURL.absoluteString)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.secondary).lineLimit(1)
                 }
-                Spacer(minLength: 4)
-                Text(statusTitle)
-                    .font(.system(size: 9, weight: .heavy))
-                    .tracking(0.7)
+                Spacer(minLength: 3)
+                Text(statusTitle.uppercased())
+                    .font(.system(size: 8, weight: .heavy))
+                    .tracking(0.6)
                     .foregroundStyle(statusColor)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
-                    .background(statusColor.opacity(0.13), in: Capsule())
+                    .padding(.horizontal, 8).padding(.vertical, 6)
+                    .background(statusColor.opacity(0.12), in: Capsule())
             }
 
             VStack(spacing: 7) {
                 GeometryReader { proxy in
                     ZStack(alignment: .leading) {
                         Capsule().fill(Color.primary.opacity(0.08))
-                        Capsule()
-                            .fill(LinearGradient(colors: [statusColor, statusColor.opacity(0.55)],
-                                                 startPoint: .leading, endPoint: .trailing))
-                            .frame(width: proxy.size.width * CGFloat(task.progress ?? 0))
+                        Capsule().fill(LinearGradient(colors: [statusColor, statusColor.opacity(0.55)], startPoint: .leading, endPoint: .trailing))
+                            .frame(width: proxy.size.width * CGFloat(min(1, max(0, task.progress ?? 0))))
                     }
-                }
-                .frame(height: 7)
+                }.frame(height: 6)
                 HStack {
-                    Text("\(ByteCountFormatter.string(fromByteCount: task.bytesWritten, countStyle: .file))")
+                    Text(ByteCountFormatter.string(fromByteCount: task.bytesWritten, countStyle: .file))
                     Spacer()
                     Text(task.expectedBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "Size unknown")
-                    if let progress = task.progress {
-                        Text("· \(Int(progress * 100))%")
-                    }
+                    if let progress = task.progress { Text("\(Int(progress * 100))%").foregroundStyle(.primary) }
                 }
-                .font(.caption2.monospacedDigit())
+                .font(.system(size: 9, weight: .medium, design: .monospaced))
                 .foregroundStyle(.secondary)
             }
 
             if isActive {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(alignment: .center) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("LIVE SPEED")
-                                .font(.system(size: 9, weight: .bold))
-                                .tracking(1.1)
-                                .foregroundStyle(.secondary)
-                            Text(speed > 0 ? Self.speedString(speed) + "/s" : "Measuring…")
-                                .font(.system(size: 22, weight: .bold, design: .rounded).monospacedDigit())
-                                .foregroundStyle(.cyan)
-                                .contentTransition(.numericText())
-                        }
-                        Spacer()
-                        SpeedHistoryGraph(samples: speedHistory)
-                            .frame(width: 92, height: 34)
-                            .accessibilityLabel("Recent download speed graph")
+                HStack(alignment: .center, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(speed > 0 ? Self.speedString(speed) + "/s" : "Measuring speed")
+                            .font(.system(size: 19, weight: .bold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(.cyan)
+                            .contentTransition(.numericText())
+                        Text("LIVE SPEED").font(.system(size: 8, weight: .bold)).tracking(1).foregroundStyle(.secondary)
                     }
-                    HStack(spacing: 0) {
-                        MetricValue(title: "AVERAGE", value: averageSpeed > 0 ? Self.speedString(averageSpeed) + "/s" : "—")
-                        Spacer(minLength: 8)
-                        MetricValue(title: "PEAK", value: peakSpeed > 0 ? Self.speedString(peakSpeed) + "/s" : "—")
-                        Spacer(minLength: 8)
-                        MetricValue(title: "TIME LEFT", value: remaining)
+                    Spacer()
+                    VStack(alignment: .trailing, spacing: 3) {
+                        Text("AVG  \(averageSpeed > 0 ? Self.speedString(averageSpeed) : "—")")
+                        Text("PEAK  \(peakSpeed > 0 ? Self.speedString(peakSpeed) : "—")")
+                        Text("LEFT  \(remaining)")
                     }
+                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.secondary)
                 }
-                .padding(12)
-                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                .padding(11)
+                .background(Color.cyan.opacity(0.07), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
 
             if let failure = task.failureMessage {
-                Text(failure)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text(failure).font(.caption2).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             }
 
-            HStack(spacing: 9) {
+            HStack(spacing: 8) {
                 if isActive {
                     Button(action: onPause) {
                         Label("Pause", systemImage: "pause.fill")
-                            .frame(maxWidth: .infinity)
+                            .font(.system(size: 11, weight: .bold))
+                            .frame(maxWidth: .infinity).frame(height: 35)
                     }
-                    .tint(.orange)
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.bordered).tint(.orange)
                 } else if task.status == .paused || task.status == .failed {
                     Button(action: onResume) {
                         Label("Resume", systemImage: "play.fill")
-                            .frame(maxWidth: .infinity)
+                            .font(.system(size: 11, weight: .bold))
+                            .frame(maxWidth: .infinity).frame(height: 35)
                     }
-                    .tint(.cyan)
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.borderedProminent).tint(.cyan)
                 } else if task.status == .queued {
-                    Label("Waiting in queue", systemImage: "clock.fill")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.orange)
+                    Label("Waiting for a free slot", systemImage: "clock")
+                        .font(.system(size: 10, weight: .semibold)).foregroundStyle(.orange)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
-                    Label("Saved on device", systemImage: "checkmark.icloud.fill")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.green)
+                    Label("Saved to Files", systemImage: "checkmark.circle.fill")
+                        .font(.system(size: 10, weight: .semibold)).foregroundStyle(.green)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 Button(role: .destructive, action: onDelete) {
-                    Image(systemName: "trash")
-                        .frame(width: 42, height: 34)
+                    Image(systemName: "trash").font(.system(size: 12, weight: .semibold))
+                        .frame(width: 38, height: 35)
                 }
                 .buttonStyle(.bordered)
                 .accessibilityLabel("Delete download")
             }
         }
-        .padding(15)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 20).stroke(.quaternary, lineWidth: 1))
+        .padding(13)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 19, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 19, style: .continuous).stroke(Color.primary.opacity(0.045), lineWidth: 1))
+    }
+
+    private var fileSymbol: String {
+        switch task.status {
+        case .completed: return "doc.badge.checkmark"
+        case .failed: return "exclamationmark.arrow.trianglehead.2.clockwise.rotate.90"
+        default:
+            let ext = task.sourceURL.pathExtension.lowercased()
+            if ["zip", "7z", "rar", "tar", "gz"].contains(ext) { return "archivebox.fill" }
+            if ["mp4", "mov", "mkv"].contains(ext) { return "film.fill" }
+            if ["mp3", "m4a", "wav"].contains(ext) { return "waveform" }
+            if ["pdf"].contains(ext) { return "doc.richtext.fill" }
+            return "doc.fill"
+        }
     }
 
     private static func speedString(_ bytesPerSecond: Double) -> String {
-        let value = max(0, bytesPerSecond)
         let units = ["B", "KB", "MB", "GB"]
-        var scaled = value
+        var value = max(0, bytesPerSecond)
         var index = 0
-        while scaled >= 1024 && index < units.count - 1 {
-            scaled /= 1024
-            index += 1
-        }
-        return String(format: scaled >= 100 ? "%.0f %@" : (scaled >= 10 ? "%.1f %@" : "%.2f %@"), scaled, units[index])
-    }
-
-    private static func duration(_ seconds: Int) -> String {
-        let value = max(0, seconds)
-        let hours = value / 3600
-        let minutes = (value % 3600) / 60
-        let secs = value % 60
-        if hours > 0 { return "\(hours)h \(minutes)m" }
-        if minutes > 0 { return "\(minutes)m \(secs)s" }
-        return "\(secs)s"
-    }
-}
-
-private struct SpeedHistoryGraph: View {
-    let samples: [Double]
-
-    var body: some View {
-        GeometryReader { proxy in
-            let maximum = max(samples.max() ?? 1, 1)
-            Path { path in
-                guard samples.count > 1 else { return }
-                for (index, sample) in samples.enumerated() {
-                    let x = proxy.size.width * CGFloat(index) / CGFloat(samples.count - 1)
-                    let y = proxy.size.height - (proxy.size.height * CGFloat(sample / maximum))
-                    if index == 0 { path.move(to: CGPoint(x: x, y: y)) }
-                    else { path.addLine(to: CGPoint(x: x, y: y)) }
-                }
-            }
-            .stroke(LinearGradient(colors: [.cyan, .blue], startPoint: .leading, endPoint: .trailing),
-                    style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-        }
-    }
-}
-
-private struct OverviewTile: View {
-    let title: String
-    let value: String
-    let symbol: String
-    let tint: Color
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            Image(systemName: symbol)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(tint)
-            Text(value)
-                .font(.system(size: 17, weight: .bold, design: .rounded).monospacedDigit())
-                .lineLimit(1)
-                .minimumScaleFactor(0.65)
-            Text(title)
-                .font(.system(size: 9, weight: .bold))
-                .tracking(0.8)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(13)
-        .background(.background, in: RoundedRectangle(cornerRadius: 17, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 17).stroke(.white.opacity(0.07), lineWidth: 1))
-    }
-}
-
-private struct MetricValue: View {
-    let title: String
-    let value: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .font(.system(size: 9, weight: .bold))
-                .tracking(1)
-                .foregroundStyle(.secondary)
-            Text(value)
-                .font(.caption.weight(.semibold).monospacedDigit())
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-        }
-    }
-}
-
-private struct EmptyStateView: View {
-    let title: String
-    let systemImage: String
-    let message: String
-
-    var body: some View {
-        VStack(spacing: 13) {
-            Image(systemName: systemImage)
-                .font(.system(size: 48, weight: .light))
-                .foregroundStyle(.cyan)
-            Text(title).font(.title3.weight(.bold))
-            Text(message)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(24)
-        .frame(maxWidth: .infinity)
+        while value >= 1024 && index < units.count - 1 { value /= 1024; index += 1 }
+        return String(format: value >= 100 ? "%.0f %@" : (value >= 10 ? "%.1f %@" : "%.2f %@"), value, units[index])
     }
 }
