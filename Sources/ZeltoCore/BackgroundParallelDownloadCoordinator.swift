@@ -232,7 +232,7 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
                     lock.withLock { inFlightBytes[id]?[metadata.index] ?? 0 })
             ))
             progressByIndex[metadata.index] = observed
-            task.suspend()
+            if task.state == .running { task.suspend() }
         }
 
         if let saved = await store.task(id: id) {
