@@ -595,17 +595,32 @@ public final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelega
         let wasDeleting = deletingTaskIDs.remove(id) != nil
         let fileMoved = fileMoveResults.removeValue(forKey: id) ?? false
         let responseResult = fileResponseResults.removeValue(forKey: id)
-        downloadOffsets.removeValue(forKey: id)
+        let requestedOffset = downloadOffsets.removeValue(forKey: id) ?? 0
         lastProgressPersistAt.removeValue(forKey: id)
         lock.unlock()
 
         if wasDeleting || wasPausing { return }
+        let responseStatus = (task.response as? HTTPURLResponse)?.statusCode
+        let receivedBytes = max(0, task.countOfBytesReceived)
         updates.enqueue { [weak self, store] in
             _ = try? await store.update(id: id) { value in
                 guard value.status == .downloading else { return }
                 if let error {
                     let resumeData = (error as NSError).userInfo[NSURLSessionDownloadTaskResumeData] as? Data
-                    try value.pause(resumeData: resumeData)
+                    if let resumeData, !resumeData.isEmpty {
+                        let effectiveOffset = responseStatus == 200 ? 0 : requestedOffset
+                        value.bytesWritten = max(value.bytesWritten, effectiveOffset + receivedBytes)
+                        try value.pause(resumeData: resumeData)
+                    } else {
+                        // Without URLSession resume data, the daemon's temporary
+                        // file is not a durable partial. Do not advertise bytes
+                        // that cannot actually be resumed.
+                        value.bytesWritten = 0
+                        value.etag = nil
+                        value.lastModified = nil
+                        value.resumeData = nil
+                        try value.pause()
+                    }
                 } else if let responseResult,
                           responseResult.statusCode != 200 && responseResult.statusCode != 206 {
                     try value.markFailed(message: responseResult.statusCode == 0
