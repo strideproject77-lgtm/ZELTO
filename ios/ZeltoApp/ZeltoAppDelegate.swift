@@ -78,8 +78,9 @@ final class ZeltoAppDelegate: NSObject, UIApplicationDelegate {
                 continue
             }
 
+            let migratedPath = newURL.path
             _ = try? await store.update(id: task.id) { value in
-                value.destinationPath = newURL.path
+                value.destinationPath = migratedPath
             }
         }
     }
