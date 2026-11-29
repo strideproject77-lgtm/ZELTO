@@ -526,7 +526,7 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
             }
         }
 
-        guard let nextAttempt else {
+        guard nextAttempt != nil else {
             cancelSiblings(for: metadata.taskID, excluding: taskIdentifier)
             let durable = durableByteCount(for: metadata.taskID)
             _ = try? await store.update(id: metadata.taskID) { value in
