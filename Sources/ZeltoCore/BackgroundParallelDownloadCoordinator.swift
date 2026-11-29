@@ -729,7 +729,10 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
     private func aggregateByteCount(manifest: Manifest, taskID: UUID) -> Int64 {
         let live = lock.withLock { inFlightBytes[taskID] ?? [:] }
         let partial = manifest.partialBytesByIndex ?? [:]
-        let durable = durableByteCount(manifest: manifest)
+        let directory = URL(fileURLWithPath: manifest.destinationPath).deletingLastPathComponent()
+            .appendingPathComponent(".zelto-\(taskID.uuidString.lowercased()).background-segments",
+                                    isDirectory: true)
+        let durable = durableByteCount(manifest: manifest, directory: directory)
         let unfinished = manifest.ranges
             .filter { !manifest.completed.contains($0.index) }
             .reduce(Int64(0)) { total, range in
@@ -744,7 +747,7 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
         guard let manifest = try? JSONDecoder().decode(
             Manifest.self, from: Data(contentsOf: directory.appendingPathComponent("manifest.json"))
         ) else { return 0 }
-        return durableByteCount(manifest: manifest)
+        return durableByteCount(manifest: manifest, directory: directory)
     }
 
     private func completedSegmentIndices(for task: DownloadTask) -> Set<Int> {
@@ -761,12 +764,20 @@ public final class BackgroundParallelDownloadCoordinator: NSObject, URLSessionDo
         guard let manifest = try? JSONDecoder().decode(
             Manifest.self, from: Data(contentsOf: directory.appendingPathComponent("manifest.json"))
         ) else { return 0 }
-        return durableByteCount(manifest: manifest)
+        return durableByteCount(manifest: manifest, directory: directory)
     }
 
-    private func durableByteCount(manifest: Manifest) -> Int64 {
-        manifest.ranges.filter { manifest.completed.contains($0.index) }
-            .reduce(Int64(0)) { $0 + $1.byteCount }
+    /// Counts a segment as durable only when its on-disk file still matches
+    /// the exact byte range recorded by the manifest. A stale "completed"
+    /// index must never inflate restored progress after file loss or corruption.
+    private func durableByteCount(manifest: Manifest, directory: URL) -> Int64 {
+        manifest.ranges
+            .filter { manifest.completed.contains($0.index) }
+            .reduce(Int64(0)) { total, range in
+                let segment = segmentURL(range.index, directory: directory)
+                guard fileSize(segment) == range.byteCount else { return total }
+                return total + range.byteCount
+            }
     }
 
     private func segmentDirectory(for task: DownloadTask) -> URL {
